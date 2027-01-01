@@ -20,7 +20,14 @@ import {
 } from '../game/rules';
 import { LakeAudioEngine } from './audio';
 import { createWorldMaterials, type WorldMaterials } from './materials';
-import { createSkySystem, createWaterSystem, type SkySystem, type WaterSystem } from './waterAndSky';
+import {
+  createLakebedSystem,
+  createSkySystem,
+  createWaterSystem,
+  type LakebedSystem,
+  type SkySystem,
+  type WaterSystem,
+} from './waterAndSky';
 import { buildLakeWorld, createLanternMesh, type AmbientLantern, type WorldHandles } from './worldBuilder';
 
 export type CameraMode = 'chase' | 'romantic' | 'firstPerson' | 'aerial';
@@ -75,6 +82,7 @@ export class LakeSceneEngine {
   private camera: THREE.PerspectiveCamera;
   private sky: SkySystem;
   private water: WaterSystem;
+  private lakebed: LakebedSystem;
   private mats: WorldMaterials;
   private world: WorldHandles;
   private sunLight: THREE.DirectionalLight;
@@ -148,6 +156,12 @@ export class LakeSceneEngine {
   private uiPosTimer = 0;
   private cameraShake = 0;
   private oarImpulseBoost = 0;
+  private oarRateLeft = 0;
+  private oarRateRight = 0;
+  private oarAmpLeft = 0;
+  private oarAmpRight = 0;
+  private p1RowLean = 0;
+  private p2RowLean = 0;
 
   private callbacksRef: { current: EngineCallbacks };
   private handleKeyDownBound: (e: KeyboardEvent) => void;
@@ -251,6 +265,10 @@ export class LakeSceneEngine {
 
     this.water = createWaterSystem(initialMood, this.mats.skyPhotoTex);
     this.scene.add(this.water.mesh);
+
+    this.lakebed = createLakebedSystem(initialMood, this.isSoftwareGl);
+    this.scene.add(this.lakebed.mesh);
+    this.scene.add(this.lakebed.pebblesMesh);
 
     this.world = buildLakeWorld(this.mats, this.scene);
 
@@ -643,15 +661,11 @@ export class LakeSceneEngine {
   }
 
   public triggerSyncPulse(side: 'left' | 'right', isSync: boolean): void {
-    this.oarImpulseBoost = Math.min(this.oarImpulseBoost + (isSync ? 1.0 : 0.35), 1.35);
+    void side;
+    this.oarImpulseBoost = Math.min(this.oarImpulseBoost + (isSync ? 0.65 : 0.25), 0.95);
     if (isSync) {
       this.cameraShake = Math.min(this.cameraShake + 0.14, 0.35);
       this.audio.playSyncChord();
-    }
-    if (side === 'left') {
-      this.boatState.leftOarPhase += Math.PI * 0.7;
-    } else {
-      this.boatState.rightOarPhase += Math.PI * 0.7;
     }
   }
 
@@ -768,6 +782,7 @@ export class LakeSceneEngine {
 
     this.sky.applyMood(mood, alpha);
     this.water.applyMood(mood, alpha);
+    this.lakebed.applyMood(mood, alpha);
 
     _tempColor.set(mood.sunColor);
     this.sunLight.color.lerp(_tempColor, alpha);
@@ -839,18 +854,32 @@ export class LakeSceneEngine {
       this.boatState.heading = THREE.MathUtils.lerp(this.boatState.heading, this.remoteBoatTarget.heading, blend);
     }
 
-    // Animated oar strokes synced to movement speed
-    const strokeRate = Math.abs(forward) * 4.4 + Math.abs(turn) * 3.1;
-    if (strokeRate > 0.1) {
-      this.boatState.leftOarPhase += dt * (Math.abs(forward) * 4.4 + (turn < 0 ? 3.8 : 0.6));
-      this.boatState.rightOarPhase += dt * (Math.abs(forward) * 4.4 + (turn > 0 ? 3.8 : 0.6));
+    // Smooth, unhurried oar strokes synced gently to rowing input
+    const fwdMag = Math.abs(forward);
+    const isMovingInput = fwdMag > 0.05 || Math.abs(turn) > 0.05;
+    const baseRate = fwdMag * (boost ? 2.6 : 2.05);
+    const targetRateL = isMovingInput ? baseRate + (turn < 0 ? 1.55 : turn > 0 ? 0.35 : 0) : 0;
+    const targetRateR = isMovingInput ? baseRate + (turn > 0 ? 1.55 : turn < 0 ? 0.35 : 0) : 0;
+
+    this.oarRateLeft = THREE.MathUtils.damp(this.oarRateLeft, targetRateL, 3.2, dt);
+    this.oarRateRight = THREE.MathUtils.damp(this.oarRateRight, targetRateR, 3.2, dt);
+    this.oarAmpLeft = THREE.MathUtils.damp(this.oarAmpLeft, targetRateL > 0.05 ? 1 : 0, 2.8, dt);
+    this.oarAmpRight = THREE.MathUtils.damp(this.oarAmpRight, targetRateR > 0.05 ? 1 : 0, 2.8, dt);
+
+    this.boatState.leftOarPhase += dt * this.oarRateLeft;
+    this.boatState.rightOarPhase += dt * this.oarRateRight;
+
+    if (isMovingInput) {
       this.strokeTimer += dt;
-      if (this.strokeTimer >= 0.72) {
+      if (this.strokeTimer >= 1.45) {
         this.strokeTimer = 0;
-        const side: 'left' | 'right' = turn > 0 ? 'right' : turn < 0 ? 'left' : (Math.random() > 0.5 ? 'left' : 'right');
-        this.audio.playOarSplash(boost ? 1.2 : 0.85);
+        const side: 'left' | 'right' =
+          turn > 0 ? 'right' : turn < 0 ? 'left' : Math.random() > 0.5 ? 'left' : 'right';
+        this.audio.playOarSplash(boost ? 0.95 : 0.72);
         this.callbacksRef.current.onOarStroke?.(side, turn);
       }
+    } else {
+      this.strokeTimer = Math.min(this.strokeTimer, 0.9);
     }
 
     // Check lotus lantern gate checkpoints
@@ -878,20 +907,24 @@ export class LakeSceneEngine {
     if (this.stargazeTimer > 0) this.stargazeTimer = Math.max(0, this.stargazeTimer - dt);
     if (this.heartBurstTimer > 0) this.heartBurstTimer = Math.max(0, this.heartBurstTimer - dt);
 
-    boat.root.position.set(this.boatState.x, 0.06 + Math.sin(t * 1.45) * 0.045, this.boatState.z);
+    boat.root.position.set(this.boatState.x, 0.05 + Math.sin(t * 1.05) * 0.025, this.boatState.z);
     boat.root.rotation.y = this.boatState.heading;
-    boat.hullTilt.rotation.z = Math.sin(t * 1.1) * 0.032 + this.boatState.angularVel * -0.05 + swayDance;
-    boat.hullTilt.rotation.x = Math.cos(t * 1.35) * 0.018 - this.boatState.speed * 0.008;
+    boat.hullTilt.rotation.z = Math.sin(t * 0.85) * 0.02 + this.boatState.angularVel * -0.04 + swayDance;
+    boat.hullTilt.rotation.x = Math.cos(t * 1.0) * 0.012 - this.boatState.speed * 0.008;
 
     // Swinging bow lantern physics
-    boat.bowLanternSwing.rotation.z = Math.sin(t * 2.4) * 0.07 + this.boatState.angularVel * 0.12 + swayDance * 0.8;
-    boat.bowLanternSwing.rotation.x = Math.cos(t * 1.9) * 0.05 - this.boatState.speed * 0.016;
+    boat.bowLanternSwing.rotation.z = Math.sin(t * 1.8) * 0.05 + this.boatState.angularVel * 0.09 + swayDance * 0.7;
+    boat.bowLanternSwing.rotation.x = Math.cos(t * 1.5) * 0.04 - this.boatState.speed * 0.012;
 
-    // Oar rowing motion
-    boat.leftOarPivot.rotation.y = Math.sin(this.boatState.leftOarPhase) * 0.42;
-    boat.leftOarPivot.rotation.z = Math.max(0, Math.cos(this.boatState.leftOarPhase)) * 0.22;
-    boat.rightOarPivot.rotation.y = -Math.sin(this.boatState.rightOarPhase) * 0.42;
-    boat.rightOarPivot.rotation.z = -Math.max(0, Math.cos(this.boatState.rightOarPhase)) * 0.22;
+    // Slow, silky oar rowing & feathering motion
+    const ampL = 0.22 + 0.78 * this.oarAmpLeft;
+    const ampR = 0.22 + 0.78 * this.oarAmpRight;
+    boat.leftOarPivot.rotation.y = Math.sin(this.boatState.leftOarPhase) * 0.36 * ampL;
+    boat.leftOarPivot.rotation.z = (Math.cos(this.boatState.leftOarPhase) * 0.5 + 0.5) * 0.19 * ampL;
+    boat.leftOarPivot.rotation.x = Math.cos(this.boatState.leftOarPhase) * 0.16 * this.oarAmpLeft;
+    boat.rightOarPivot.rotation.y = -Math.sin(this.boatState.rightOarPhase) * 0.36 * ampR;
+    boat.rightOarPivot.rotation.z = -(Math.cos(this.boatState.rightOarPhase) * 0.5 + 0.5) * 0.19 * ampR;
+    boat.rightOarPivot.rotation.x = Math.cos(this.boatState.rightOarPhase) * 0.16 * this.oarAmpRight;
 
     // 1-vs-2 STRICT boat occupants: solo sits centered; partner appears only when connected!
     boat.partnerTwoVisibleGroup.visible = this.partnerConnected;
@@ -900,10 +933,14 @@ export class LakeSceneEngine {
     boat.partnerOne.position.x = THREE.MathUtils.lerp(boat.partnerOne.position.x, p1TargetX, Math.min(1, dt * 6));
     boat.partnerTwo.position.x = THREE.MathUtils.lerp(boat.partnerTwo.position.x, p2TargetX, Math.min(1, dt * 6));
 
-    // Gentle breathing, rowing lean, and cozy head-tilt during hold_hands
-    boat.partnerOne.rotation.x = Math.sin(this.boatState.leftOarPhase) * 0.08 + Math.sin(t * 1.6) * 0.02;
+    // Gentle breathing, smoothly damped rowing lean, and cozy head-tilt during hold_hands
+    const p1LeanTarget = Math.sin(this.boatState.leftOarPhase) * 0.055 * this.oarAmpLeft;
+    const p2LeanTarget = Math.sin(this.boatState.rightOarPhase + 0.25) * 0.055 * this.oarAmpRight;
+    this.p1RowLean = THREE.MathUtils.damp(this.p1RowLean, p1LeanTarget, 5.5, dt);
+    this.p2RowLean = THREE.MathUtils.damp(this.p2RowLean, p2LeanTarget, 5.5, dt);
+    boat.partnerOne.rotation.x = this.p1RowLean + Math.sin(t * 1.15) * 0.014;
     boat.partnerOne.rotation.z = this.holdHandsTimer > 0 && this.partnerConnected ? -0.09 : swayDance * 0.6;
-    boat.partnerTwo.rotation.x = Math.sin(this.boatState.rightOarPhase + 0.3) * 0.08 + Math.cos(t * 1.45) * 0.02;
+    boat.partnerTwo.rotation.x = this.p2RowLean + Math.cos(t * 1.05) * 0.014;
     boat.partnerTwo.rotation.z = this.holdHandsTimer > 0 ? 0.09 : swayDance * 0.6;
 
     const targetGlow = this.partnerConnected ? 0.94 : 0.8;
@@ -1076,14 +1113,14 @@ export class LakeSceneEngine {
     }
     wfAttr.needsUpdate = true;
 
-    // Soaring white cranes circling lazily high overhead
+    // Soaring white cranes & egrets circling gracefully overhead
     for (const b of this.world.birds) {
       const ang = t * b.speed + b.phase;
       const bx = b.centerX + Math.cos(ang) * b.radius;
       const bz = b.centerZ + Math.sin(ang) * b.radius;
       b.group.position.set(bx, b.height + Math.sin(t * 0.8 + b.phase) * 1.2, bz);
       b.group.rotation.y = -ang + Math.PI / 2;
-      const flap = Math.sin(t * 2.4 + b.phase * 2.0) * 0.34;
+      const flap = Math.sin(t * 1.85 + b.phase * 2.0) * 0.32;
       b.leftWing.rotation.z = flap;
       b.rightWing.rotation.z = -flap;
     }
@@ -1094,14 +1131,93 @@ export class LakeSceneEngine {
       c.obj.rotation.x = Math.cos(t * 0.62 + c.phase) * c.amp * 0.65;
     }
 
-    // Pair of graceful white swans gliding around the lotus pads
+    // Graceful white swans gliding around the lotus pads
     for (const s of this.world.swans) {
       const ang = t * s.speed + s.phase;
       const sx = s.centerX + Math.cos(ang) * s.radius;
       const sz = s.centerZ + Math.sin(ang) * s.radius * 0.78;
-      s.group.position.set(sx, 0.02 + Math.sin(t * 1.6 + s.phase) * 0.025, sz);
+      s.group.position.set(sx, 0.02 + Math.sin(t * 1.4 + s.phase) * 0.02, sz);
       s.group.rotation.y = -ang + Math.PI / 2;
-      s.neck.rotation.x = Math.sin(t * 1.3 + s.phase) * 0.09;
+      s.neck.rotation.x = Math.sin(t * 1.2 + s.phase) * 0.09;
+    }
+
+    // Colorful koi & lake fish swimming gracefully beneath the crystal-clear water
+    for (const f of this.world.swimmingFish) {
+      const ang = t * f.speed + f.phase;
+      const angNext = ang + 0.04;
+      const fx = f.centerX + Math.cos(ang) * f.radiusX;
+      const fz = f.centerZ + (f.figureEight ? Math.sin(ang * 2) * 0.55 : Math.sin(ang)) * f.radiusZ;
+      const fxNext = f.centerX + Math.cos(angNext) * f.radiusX;
+      const fzNext =
+        f.centerZ + (f.figureEight ? Math.sin(angNext * 2) * 0.55 : Math.sin(angNext)) * f.radiusZ;
+
+      let steerX = fx;
+      let steerZ = fz;
+      const dbx = fx - this.boatState.x;
+      const dbz = fz - this.boatState.z;
+      const dSq = dbx * dbx + dbz * dbz;
+      if (dSq < 20.25 && dSq > 0.001) {
+        const dist = Math.sqrt(dSq);
+        const push = (4.5 - dist) * 0.65;
+        steerX += (dbx / dist) * push;
+        steerZ += (dbz / dist) * push;
+      }
+
+      const fy = f.depth + Math.sin(t * 1.1 + f.phase) * 0.045;
+      f.group.position.set(steerX, fy, steerZ);
+      f.group.rotation.y = Math.atan2(-(fxNext - fx), -(fzNext - fz));
+      f.tailPivot.rotation.y = Math.sin(t * (4.2 + f.speed * 4.0) + f.phase) * 0.34;
+    }
+
+    // Cozy Mandarin duck pairs paddling near reeds & coves
+    for (const d of this.world.ducks) {
+      const ang = t * d.speed + d.phase;
+      const angNext = ang + 0.04;
+      const dx = d.centerX + Math.cos(ang) * d.radius;
+      const dz = d.centerZ + Math.sin(ang) * d.radius * 0.85;
+      const dxNext = d.centerX + Math.cos(angNext) * d.radius;
+      const dzNext = d.centerZ + Math.sin(angNext) * d.radius * 0.85;
+      d.group.position.set(dx, 0.015 + Math.sin(t * 1.4 + d.phase) * 0.02, dz);
+      d.group.rotation.y = Math.atan2(-(dxNext - dx), -(dzNext - dz));
+      d.headGroup.rotation.x = Math.sin(t * 1.7 + d.phase) * 0.14;
+    }
+
+    // Pastel butterflies fluttering above lotus blooms & shoreline flowers
+    for (const bf of this.world.butterflies) {
+      const ang = t * bf.speed + bf.phase;
+      const angNext = ang + 0.04;
+      const bx = bf.centerX + Math.cos(ang) * bf.radius + Math.sin(ang * 2.3) * 0.35;
+      const bz = bf.centerZ + Math.sin(ang * 1.5) * bf.radius * 0.85;
+      const bxNext = bf.centerX + Math.cos(angNext) * bf.radius + Math.sin(angNext * 2.3) * 0.35;
+      const bzNext = bf.centerZ + Math.sin(angNext * 1.5) * bf.radius * 0.85;
+      const by = bf.baseY + Math.sin(t * 2.2 + bf.phase) * 0.28;
+      bf.group.position.set(bx, by, bz);
+      bf.group.rotation.y = Math.atan2(-(bxNext - bx), -(bzNext - bz));
+      const flap = 0.2 + Math.sin(t * bf.flapSpeed + bf.phase) * 0.72;
+      bf.leftWing.rotation.z = -flap;
+      bf.rightWing.rotation.z = flap;
+    }
+
+    // Shimmering dragonflies skimming above lily pads & water reeds
+    for (const df of this.world.dragonflies) {
+      const ang = t * df.speed + df.phase;
+      const angNext = ang + 0.04;
+      const dx = df.centerX + Math.cos(ang) * df.radius;
+      const dz = df.centerZ + Math.sin(ang * 2.0) * df.radius * 0.65;
+      const dxNext = df.centerX + Math.cos(angNext) * df.radius;
+      const dzNext = df.centerZ + Math.sin(angNext * 2.0) * df.radius * 0.65;
+      df.group.position.set(dx, df.baseY + Math.sin(t * 3.1 + df.phase) * 0.08, dz);
+      df.group.rotation.y = Math.atan2(-(dxNext - dx), -(dzNext - dz));
+      const buzz = Math.sin(t * 26.0 + df.phase) * 0.28;
+      df.wingPairA.rotation.z = buzz;
+      df.wingPairB.rotation.z = -buzz * 0.85;
+    }
+
+    // Pond turtles sunning gently on waterside stones
+    for (const tu of this.world.turtles) {
+      tu.head.rotation.y = Math.sin(t * 0.65 + tu.phase) * 0.28;
+      tu.head.rotation.x = Math.sin(t * 0.45 + tu.phase) * 0.12;
+      tu.group.position.y = tu.baseY + Math.sin(t * 0.9 + tu.phase) * 0.008;
     }
 
     // Shimmering koi fish arching gracefully out of the water
@@ -1152,6 +1268,7 @@ export class LakeSceneEngine {
     }
 
     this.sky.update(t);
+    this.lakebed.update(t, this.boatState.x, this.boatState.z);
     this.water.update(
       t,
       this.boatState.x,
@@ -1339,6 +1456,7 @@ export class LakeSceneEngine {
     document.removeEventListener('visibilitychange', this.handleVisibilityBound);
     this.sky.dispose();
     this.water.dispose();
+    this.lakebed.dispose();
     this.world.dispose();
     this.mats.dispose();
     this.composer?.dispose();

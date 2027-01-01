@@ -7,6 +7,7 @@ import {
   type GateDefinition,
 } from '../game/rules';
 import type { WorldMaterials } from './materials';
+import { lakebedHeightAt } from './waterAndSky';
 
 export interface FishingRig {
   group: THREE.Group;
@@ -91,6 +92,64 @@ export interface LeapingFishVisual {
   cycle: number;
 }
 
+export interface SwimmingFishVisual {
+  group: THREE.Group;
+  tailPivot: THREE.Group;
+  centerX: number;
+  centerZ: number;
+  depth: number;
+  radiusX: number;
+  radiusZ: number;
+  speed: number;
+  phase: number;
+  figureEight: boolean;
+}
+
+export interface DuckVisual {
+  group: THREE.Group;
+  headGroup: THREE.Group;
+  centerX: number;
+  centerZ: number;
+  radius: number;
+  speed: number;
+  phase: number;
+}
+
+export interface ButterflyVisual {
+  group: THREE.Group;
+  leftWing: THREE.Group;
+  rightWing: THREE.Group;
+  centerX: number;
+  centerZ: number;
+  baseY: number;
+  radius: number;
+  speed: number;
+  flapSpeed: number;
+  phase: number;
+}
+
+export interface DragonflyVisual {
+  group: THREE.Group;
+  wingPairA: THREE.Mesh;
+  wingPairB: THREE.Mesh;
+  centerX: number;
+  centerZ: number;
+  baseY: number;
+  radius: number;
+  speed: number;
+  phase: number;
+}
+
+export interface TurtleVisual {
+  group: THREE.Group;
+  head: THREE.Mesh;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  baseHeading: number;
+  phase: number;
+}
+
 export interface ShootingStarVisual {
   line: THREE.Line;
   active: boolean;
@@ -116,6 +175,11 @@ export interface WorldHandles {
   birds: BirdVisual[];
   swans: SwanVisual[];
   leapingFish: LeapingFishVisual[];
+  swimmingFish: SwimmingFishVisual[];
+  ducks: DuckVisual[];
+  butterflies: ButterflyVisual[];
+  dragonflies: DragonflyVisual[];
+  turtles: TurtleVisual[];
   shootingStars: ShootingStarVisual[];
   godRays: THREE.Group;
   godRayMaterials: THREE.MeshBasicMaterial[];
@@ -2447,11 +2511,15 @@ function buildSoaringBirds(mats: WorldMaterials, scene: THREE.Scene): BirdVisual
   wingMat.side = THREE.DoubleSide;
 
   const orbits = [
-    [0, -24, 28, 17, 0.14],
-    [12, -32, 34, 20, 0.12],
-    [-82, -38, 24, 18, 0.16],
-    [0, -124, 32, 24, 0.11],
-    [118, 24, 26, 22, 0.15],
+    [0, -24, 28, 15, 0.12],
+    [12, -32, 34, 19, 0.10],
+    [-4, -10, 18, 9.5, 0.14],
+    [-82, -38, 24, 16, 0.13],
+    [-68, -28, 16, 11, 0.15],
+    [0, -124, 32, 22, 0.10],
+    [118, 24, 26, 20, 0.13],
+    [-20, 108, 24, 14, 0.12],
+    [42, 92, 22, 17, 0.11],
   ];
 
   orbits.forEach(([cx, cz, r, h, spd], idx) => {
@@ -2663,8 +2731,11 @@ function buildSwans(mats: WorldMaterials, scene: THREE.Scene): SwanVisual[] {
   const beakMat = new THREE.MeshStandardMaterial({ color: '#e28848', roughness: 0.45 });
 
   const configs = [
-    { cx: -7.6, cz: -1.4, r: 4.6, spd: 0.19, phase: 0.32 },
-    { cx: -4.2, cz: -3.6, r: 4.2, spd: 0.17, phase: 1.45 },
+    { cx: -7.6, cz: -1.4, r: 4.6, spd: 0.14, phase: 0.32 },
+    { cx: -4.2, cz: -3.6, r: 4.2, spd: 0.13, phase: 1.45 },
+    { cx: 14.5, cz: -52.0, r: 5.5, spd: 0.12, phase: 2.1 },
+    { cx: -48.0, cz: 88.0, r: 5.2, spd: 0.13, phase: 0.9 },
+    { cx: -78.0, cz: -30.0, r: 5.0, spd: 0.14, phase: 3.4 },
   ];
 
   for (const cfg of configs) {
@@ -2752,6 +2823,494 @@ function buildLeapingKoi(scene: THREE.Scene): LeapingFishVisual[] {
   });
 
   return list;
+}
+
+/**
+ * Schools of colorful Koi & ornamental lake fish visibly swimming beneath the crystal-clear water!
+ */
+function buildSwimmingFish(scene: THREE.Scene): {
+  fish: SwimmingFishVisual[];
+  dispose: () => void;
+} {
+  const fish: SwimmingFishVisual[] = [];
+  const bodyGeo = new THREE.SphereGeometry(0.13, 10, 8);
+  bodyGeo.scale(0.45, 0.62, 1.85);
+  const dorsalGeo = new THREE.ConeGeometry(0.06, 0.16, 4);
+  dorsalGeo.rotateX(-Math.PI * 0.65);
+  const pecGeo = new THREE.PlaneGeometry(0.13, 0.08);
+  pecGeo.rotateX(-Math.PI / 2);
+  const tailGeo = new THREE.ConeGeometry(0.11, 0.24, 4);
+  tailGeo.rotateX(Math.PI / 2);
+  tailGeo.scale(0.28, 1.0, 1.0);
+  tailGeo.translate(0, 0, 0.12);
+  const eyeGeo = new THREE.SphereGeometry(0.018, 5, 5);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: '#181a20' });
+
+  const palettes = [
+    { body: '#f07846', fin: '#fff5ea' }, // Kohaku orange-white koi
+    { body: '#f5c768', fin: '#ffe8a8' }, // Golden Yamabuki koi
+    { body: '#f4a8ba', fin: '#ffe3ec' }, // Sakura pink carp
+    { body: '#66c9be', fin: '#b4f0e8' }, // Jade-turquoise spirit fish
+    { body: '#e9eff7', fin: '#f49e72' }, // Pearl koi with coral fins
+    { body: '#c4a8e8', fin: '#f0dcff' }, // Wisteria lavender fish
+  ];
+  const bodyMats = palettes.map(
+    (p) =>
+      new THREE.MeshStandardMaterial({
+        color: p.body,
+        roughness: 0.3,
+        metalness: 0.14,
+      }),
+  );
+  const finMats = palettes.map(
+    (p) =>
+      new THREE.MeshStandardMaterial({
+        color: p.fin,
+        roughness: 0.42,
+        side: THREE.DoubleSide,
+      }),
+  );
+
+  // Distribute 28 fish across starting bay, arch bridge, docks, & romantic coves
+  const hubs: Array<[number, number, number]> = [
+    [0, 11, 7.5],
+    [-4.5, 6.0, 5.5],
+    [5.5, 7.0, 6.0],
+    [0, -24, 8.0],
+    [-12, 4, 5.5],
+    [15, -2, 6.0],
+    [-16, -11, 5.0],
+    [17, 10, 5.0],
+    [-75, -34, 9.0],
+    [0, -116, 8.5],
+    [94, 18, 8.0],
+    [-22, 108, 8.5],
+  ];
+
+  const fishCount = 28;
+  for (let i = 0; i < fishCount; i++) {
+    const [hx, hz, hRad] = hubs[i % hubs.length];
+    const palIdx = i % palettes.length;
+    const g = new THREE.Group();
+    const scale = 0.78 + (i % 5) * 0.16;
+    g.scale.setScalar(scale);
+
+    const body = new THREE.Mesh(bodyGeo, bodyMats[palIdx]);
+    g.add(body);
+
+    const dorsal = new THREE.Mesh(dorsalGeo, finMats[palIdx]);
+    dorsal.position.set(0, 0.08, 0.02);
+    g.add(dorsal);
+
+    for (const s of [-1, 1]) {
+      const pec = new THREE.Mesh(pecGeo, finMats[palIdx]);
+      pec.position.set(s * 0.085, -0.02, -0.04);
+      pec.rotation.y = s * -0.45;
+      g.add(pec);
+
+      const eye = new THREE.Mesh(eyeGeo, eyeMat);
+      eye.position.set(s * 0.042, 0.025, -0.17);
+      g.add(eye);
+    }
+
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0, 0.21);
+    const tail = new THREE.Mesh(tailGeo, finMats[palIdx]);
+    tailPivot.add(tail);
+    g.add(tailPivot);
+
+    const bedY = lakebedHeightAt(hx, hz);
+    const depth = Math.max(bedY + 0.24, -0.32 - (i % 4) * 0.13);
+
+    scene.add(g);
+    fish.push({
+      group: g,
+      tailPivot,
+      centerX: hx + ((i % 3) - 1) * 1.4,
+      centerZ: hz + (((i * 2) % 3) - 1) * 1.4,
+      depth,
+      radiusX: hRad * (0.45 + (i % 4) * 0.14),
+      radiusZ: hRad * (0.4 + ((i + 2) % 4) * 0.15),
+      speed: 0.26 + (i % 5) * 0.06,
+      phase: i * 1.37,
+      figureEight: i % 3 === 0,
+    });
+  }
+
+  return {
+    fish,
+    dispose: () => {
+      bodyGeo.dispose();
+      dorsalGeo.dispose();
+      pecGeo.dispose();
+      tailGeo.dispose();
+      eyeGeo.dispose();
+      eyeMat.dispose();
+      bodyMats.forEach((m) => m.dispose());
+      finMats.forEach((m) => m.dispose());
+    },
+  };
+}
+
+/**
+ * Cozy Mandarin & Wood Ducks paddling in gentle pairs near reeds, lotus pads, and docks.
+ */
+function buildMandarinDucks(mats: WorldMaterials, scene: THREE.Scene): {
+  ducks: DuckVisual[];
+  dispose: () => void;
+} {
+  const ducks: DuckVisual[] = [];
+  const bodyGeo = new THREE.SphereGeometry(0.22, 10, 8);
+  bodyGeo.scale(0.84, 0.62, 1.32);
+  const wingGeo = new THREE.SphereGeometry(0.15, 8, 6);
+  wingGeo.scale(0.32, 0.65, 1.18);
+  const tailGeo = new THREE.ConeGeometry(0.1, 0.24, 5);
+  tailGeo.rotateX(-0.85);
+  const neckGeo = new THREE.CylinderGeometry(0.055, 0.075, 0.18, 8);
+  const headGeo = new THREE.SphereGeometry(0.095, 10, 8);
+  const crestGeo = new THREE.ConeGeometry(0.06, 0.16, 5);
+  crestGeo.rotateX(1.1);
+  const beakGeo = new THREE.ConeGeometry(0.036, 0.11, 5);
+  beakGeo.rotateX(-Math.PI / 2);
+
+  const maleBodyMat = new THREE.MeshStandardMaterial({ color: '#d87a42', roughness: 0.68 });
+  const femaleBodyMat = new THREE.MeshStandardMaterial({ color: '#8f7d6e', roughness: 0.72 });
+  const headGreenMat = new THREE.MeshStandardMaterial({ color: '#2b6a64', roughness: 0.45, metalness: 0.15 });
+  const crestMat = new THREE.MeshStandardMaterial({ color: '#e69b54', roughness: 0.58 });
+  const beakMat = new THREE.MeshStandardMaterial({ color: '#e8684e', roughness: 0.45 });
+
+  const pairs: Array<[number, number, number, number]> = [
+    [-11.5, 8.2, 2.4, 0.22],
+    [-12.2, 7.6, 2.2, 0.22],
+    [13.8, -6.5, 2.8, 0.19],
+    [14.6, -7.2, 2.6, 0.19],
+    [-26.5, -14.0, 3.2, 0.2],
+    [-25.6, -14.8, 3.0, 0.2],
+    [-70.0, -30.0, 3.4, 0.18],
+    [19.5, 14.0, 2.7, 0.21],
+  ];
+
+  pairs.forEach(([cx, cz, rad, spd], idx) => {
+    const isMale = idx % 2 === 0;
+    const g = new THREE.Group();
+    const bMat = isMale ? maleBodyMat : femaleBodyMat;
+
+    const body = new THREE.Mesh(bodyGeo, bMat);
+    body.position.y = 0.08;
+    body.castShadow = true;
+    g.add(body);
+
+    const tail = new THREE.Mesh(tailGeo, isMale ? crestMat : femaleBodyMat);
+    tail.position.set(0, 0.17, 0.26);
+    g.add(tail);
+
+    for (const s of [-1, 1]) {
+      const wing = new THREE.Mesh(wingGeo, isMale ? mats.fabricCream : femaleBodyMat);
+      wing.position.set(s * 0.14, 0.15, 0.04);
+      g.add(wing);
+    }
+
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.16, -0.18);
+    const neck = new THREE.Mesh(neckGeo, isMale ? mats.fabricCream : femaleBodyMat);
+    neck.position.set(0, 0.07, 0);
+    headGroup.add(neck);
+
+    const head = new THREE.Mesh(headGeo, isMale ? headGreenMat : femaleBodyMat);
+    head.position.set(0, 0.18, -0.02);
+    headGroup.add(head);
+
+    if (isMale) {
+      const crest = new THREE.Mesh(crestGeo, crestMat);
+      crest.position.set(0, 0.23, 0.06);
+      headGroup.add(crest);
+    }
+
+    const beak = new THREE.Mesh(beakGeo, beakMat);
+    beak.position.set(0, 0.165, -0.14);
+    headGroup.add(beak);
+    g.add(headGroup);
+
+    scene.add(g);
+    ducks.push({
+      group: g,
+      headGroup,
+      centerX: cx,
+      centerZ: cz,
+      radius: rad,
+      speed: spd,
+      phase: idx * 0.9 + (isMale ? 0 : 0.45),
+    });
+  });
+
+  return {
+    ducks,
+    dispose: () => {
+      bodyGeo.dispose();
+      wingGeo.dispose();
+      tailGeo.dispose();
+      neckGeo.dispose();
+      headGeo.dispose();
+      crestGeo.dispose();
+      beakGeo.dispose();
+      maleBodyMat.dispose();
+      femaleBodyMat.dispose();
+      headGreenMat.dispose();
+      crestMat.dispose();
+      beakMat.dispose();
+    },
+  };
+}
+
+/**
+ * Pastel butterflies fluttering gently above lotus blooms, flower dock & sakura coves.
+ */
+function buildButterflies(scene: THREE.Scene): {
+  butterflies: ButterflyVisual[];
+  dispose: () => void;
+} {
+  const butterflies: ButterflyVisual[] = [];
+  const bodyGeo = new THREE.CapsuleGeometry(0.014, 0.09, 3, 5);
+  bodyGeo.rotateX(Math.PI / 2);
+
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, 0);
+  wingShape.bezierCurveTo(0.09, 0.12, 0.18, 0.11, 0.16, 0.02);
+  wingShape.bezierCurveTo(0.15, -0.05, 0.11, -0.11, 0.03, -0.09);
+  wingShape.closePath();
+  const wingGeo = new THREE.ShapeGeometry(wingShape);
+  wingGeo.rotateX(-Math.PI / 2);
+
+  const wingColors = ['#f6b4c8', '#cbb2f0', '#ffdc8a', '#8ce0d4', '#f7c5a8'];
+  const wingMats = wingColors.map(
+    (c) =>
+      new THREE.MeshBasicMaterial({
+        color: c,
+        side: THREE.DoubleSide,
+      }),
+  );
+  const bodyMat = new THREE.MeshBasicMaterial({ color: '#2b2429' });
+
+  const hotspots: Array<[number, number, number]> = [
+    [-14.2, 4.8, 1.35], // flower boat dock
+    [-17.0, -12.0, 0.95], // west lotus cluster
+    [18.0, 12.0, 0.95], // east lotus cluster
+    [17.5, -2.5, 1.35], // floating pavilion pier
+    [-76.0, -34.0, 1.45], // sakura cove
+    [-30.0, -16.0, 1.25], // willow arch
+    [20.0, -56.0, 1.15], // lotus altar
+    [-102.0, 10.0, 1.5], // wisteria tunnel
+    [0.0, 10.5, 0.85], // near starting bay
+  ];
+
+  for (let i = 0; i < 18; i++) {
+    const [hx, hz, hy] = hotspots[i % hotspots.length];
+    const wMat = wingMats[i % wingMats.length];
+    const g = new THREE.Group();
+
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    g.add(body);
+
+    const rightWing = new THREE.Group();
+    const rwMesh = new THREE.Mesh(wingGeo, wMat);
+    rightWing.add(rwMesh);
+    g.add(rightWing);
+
+    const leftWing = new THREE.Group();
+    const lwMesh = new THREE.Mesh(wingGeo, wMat);
+    lwMesh.scale.x = -1;
+    leftWing.add(lwMesh);
+    g.add(leftWing);
+
+    g.scale.setScalar(0.95 + (i % 3) * 0.2);
+    scene.add(g);
+
+    butterflies.push({
+      group: g,
+      leftWing,
+      rightWing,
+      centerX: hx + ((i % 3) - 1) * 1.8,
+      centerZ: hz + (((i * 2) % 3) - 1) * 1.8,
+      baseY: hy + (i % 4) * 0.22,
+      radius: 1.6 + (i % 4) * 0.65,
+      speed: 0.42 + (i % 5) * 0.08,
+      flapSpeed: 8.5 + (i % 4) * 1.5,
+      phase: i * 1.13,
+    });
+  }
+
+  return {
+    butterflies,
+    dispose: () => {
+      bodyGeo.dispose();
+      wingGeo.dispose();
+      bodyMat.dispose();
+      wingMats.forEach((m) => m.dispose());
+    },
+  };
+}
+
+/**
+ * Shimmering jade & amber dragonflies gliding above lily pads and shoreline reeds.
+ */
+function buildDragonflies(scene: THREE.Scene): {
+  dragonflies: DragonflyVisual[];
+  dispose: () => void;
+} {
+  const dragonflies: DragonflyVisual[] = [];
+  const bodyGeo = new THREE.CylinderGeometry(0.012, 0.008, 0.26, 5);
+  bodyGeo.rotateX(Math.PI / 2);
+  const wingGeo = new THREE.PlaneGeometry(0.32, 0.048);
+  wingGeo.rotateX(-Math.PI / 2);
+
+  const colors = ['#59d6c8', '#ffd27a', '#a8b8f5'];
+  const bodyMats = colors.map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.25, metalness: 0.65 }),
+  );
+  const wingMat = new THREE.MeshBasicMaterial({
+    color: '#eef9ff',
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  const spots: Array<[number, number]> = [
+    [-16.5, -11.5],
+    [17.5, 11.5],
+    [-13.5, 5.5],
+    [2.5, 8.5],
+    [-5.5, 12.0],
+    [-73.5, -32.0],
+    [-29.0, -15.5],
+    [19.0, -54.0],
+    [0.5, -22.5],
+    [-21.0, 106.0],
+    [16.5, -3.5],
+    [-8.5, -5.0],
+  ];
+
+  spots.forEach(([cx, cz], idx) => {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(bodyGeo, bodyMats[idx % bodyMats.length]);
+    g.add(body);
+
+    const wingPairA = new THREE.Mesh(wingGeo, wingMat);
+    wingPairA.position.set(0, 0.015, -0.02);
+    g.add(wingPairA);
+
+    const wingPairB = new THREE.Mesh(wingGeo, wingMat);
+    wingPairB.position.set(0, 0.012, 0.035);
+    wingPairB.scale.set(0.85, 1, 0.9);
+    g.add(wingPairB);
+
+    scene.add(g);
+    dragonflies.push({
+      group: g,
+      wingPairA,
+      wingPairB,
+      centerX: cx,
+      centerZ: cz,
+      baseY: 0.42 + (idx % 3) * 0.18,
+      radius: 2.2 + (idx % 3) * 0.7,
+      speed: 0.65 + (idx % 4) * 0.12,
+      phase: idx * 1.65,
+    });
+  });
+
+  return {
+    dragonflies,
+    dispose: () => {
+      bodyGeo.dispose();
+      wingGeo.dispose();
+      wingMat.dispose();
+      bodyMats.forEach((m) => m.dispose());
+    },
+  };
+}
+
+/**
+ * Cute pond turtles sunning gently on low waterside stepping stones.
+ */
+function buildTurtles(mats: WorldMaterials, scene: THREE.Scene): {
+  turtles: TurtleVisual[];
+  dispose: () => void;
+} {
+  const turtles: TurtleVisual[] = [];
+  const rockGeo = new THREE.DodecahedronGeometry(0.65, 1);
+  rockGeo.scale(1.25, 0.36, 1.05);
+  const shellGeo = new THREE.SphereGeometry(0.22, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+  shellGeo.scale(0.92, 0.68, 1.18);
+  const headGeo = new THREE.SphereGeometry(0.075, 8, 6);
+  const limbGeo = new THREE.CapsuleGeometry(0.032, 0.08, 3, 5);
+
+  const shellMat = new THREE.MeshStandardMaterial({ color: '#4c5e42', roughness: 0.62 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: '#6b8259', roughness: 0.74 });
+
+  const spots: Array<[number, number, number]> = [
+    [-11.8, 3.2, 0.6],
+    [-16.2, -10.2, 1.8],
+    [17.2, 10.6, -1.1],
+    [-27.8, -14.5, 0.9],
+  ];
+
+  spots.forEach(([bx, bz, heading], idx) => {
+    const rock = new THREE.Mesh(rockGeo, mats.stoneBridge);
+    rock.position.set(bx, 0.02, bz);
+    rock.rotation.y = heading;
+    rock.receiveShadow = true;
+    scene.add(rock);
+
+    const g = new THREE.Group();
+    const turtleY = 0.22;
+    g.position.set(bx, turtleY, bz);
+    g.rotation.y = heading;
+
+    const shell = new THREE.Mesh(shellGeo, shellMat);
+    shell.castShadow = true;
+    g.add(shell);
+
+    const head = new THREE.Mesh(headGeo, skinMat);
+    head.position.set(0, 0.08, -0.27);
+    head.scale.set(0.9, 0.85, 1.2);
+    g.add(head);
+
+    [
+      [-0.17, 0.03, -0.14],
+      [0.17, 0.03, -0.14],
+      [-0.16, 0.03, 0.14],
+      [0.16, 0.03, 0.14],
+    ].forEach(([lx, ly, lz]) => {
+      const leg = new THREE.Mesh(limbGeo, skinMat);
+      leg.rotation.x = Math.PI / 2;
+      leg.rotation.z = lx > 0 ? -0.5 : 0.5;
+      leg.position.set(lx, ly, lz);
+      g.add(leg);
+    });
+
+    scene.add(g);
+    turtles.push({
+      group: g,
+      head,
+      baseX: bx,
+      baseY: turtleY,
+      baseZ: bz,
+      baseHeading: heading,
+      phase: idx * 1.4,
+    });
+  });
+
+  return {
+    turtles,
+    dispose: () => {
+      rockGeo.dispose();
+      shellGeo.dispose();
+      headGeo.dispose();
+      limbGeo.dispose();
+      shellMat.dispose();
+      skinMat.dispose();
+    },
+  };
 }
 
 /**
@@ -3035,6 +3594,11 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
   const birds = buildSoaringBirds(mats, scene);
   const swans = buildSwans(mats, scene);
   const leapingFish = buildLeapingKoi(scene);
+  const swimmingFishData = buildSwimmingFish(scene);
+  const duckData = buildMandarinDucks(mats, scene);
+  const butterflyData = buildButterflies(scene);
+  const dragonflyData = buildDragonflies(scene);
+  const turtleData = buildTurtles(mats, scene);
   const shootingStars = buildShootingStars(scene);
 
   return {
@@ -3053,6 +3617,11 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
     birds,
     swans,
     leapingFish,
+    swimmingFish: swimmingFishData.fish,
+    ducks: duckData.ducks,
+    butterflies: butterflyData.butterflies,
+    dragonflies: dragonflyData.dragonflies,
+    turtles: turtleData.turtles,
     shootingStars,
     godRays: godRayData.group,
     godRayMaterials: godRayData.materials,
@@ -3070,6 +3639,11 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
       (boat.fishingRig.line.material as THREE.Material).dispose();
       boat.heartBurst.geometry.dispose();
       (boat.heartBurst.material as THREE.Material).dispose();
+      swimmingFishData.dispose();
+      duckData.dispose();
+      butterflyData.dispose();
+      dragonflyData.dispose();
+      turtleData.dispose();
     },
   };
 }

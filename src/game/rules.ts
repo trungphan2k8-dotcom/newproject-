@@ -83,9 +83,9 @@ export interface MoodPreset {
 // Vast open-world archipelago lake (over 10× previous navigable area!)
 export const WORLD_RADIUS = 220;
 export const BOAT_RADIUS = 2.0;
-export const MAX_BOAT_SPEED = 14.5;
-export const WATER_DRAG = 0.935;
-export const ANGULAR_DRAG = 0.87;
+export const MAX_BOAT_SPEED = 6.8;
+export const WATER_DRAG = 0.945;
+export const ANGULAR_DRAG = 0.885;
 export const SYNC_WINDOW_MS = 1400;
 
 export const MOOD_ORDER: TimeMoodId[] = ['sunset', 'twilight', 'night'];
@@ -95,23 +95,23 @@ export const MOOD_PRESETS: Record<TimeMoodId, MoodPreset> = {
     id: 'sunset',
     label: 'Hoàng hôn vàng',
     nextId: 'twilight',
-    sunElevation: 0.12,
+    sunElevation: 0.13,
     sunAzimuth: 0.24,
-    sunColor: '#ffbe78',
-    sunIntensity: 3.15,
-    hemiSky: '#829ec8',
-    hemiGround: '#2f2926',
-    hemiIntensity: 0.78,
-    fogColor: '#b99f9a',
-    fogDensity: 0.0038,
-    skyTop: '#162849',
-    skyMid: '#6f4e68',
-    skyHorizon: '#eba36e',
-    waterDeep: '#081d34',
-    waterShallow: '#1a4866',
-    lanternGlow: 1.9,
+    sunColor: '#ffd48a',
+    sunIntensity: 3.1,
+    hemiSky: '#b2a1cf',
+    hemiGround: '#54736f',
+    hemiIntensity: 0.88,
+    fogColor: '#deb9c8',
+    fogDensity: 0.0029,
+    skyTop: '#5ebfb5',
+    skyMid: '#bda4d9',
+    skyHorizon: '#f5b8c8',
+    waterDeep: '#3aa39a',
+    waterShallow: '#79dbd0',
+    lanternGlow: 1.85,
     starVisibility: 0.0,
-    exposure: 1.04,
+    exposure: 1.06,
   },
   twilight: {
     id: 'twilight',
@@ -653,8 +653,8 @@ export function resolveBoatStep(
   dt: number,
 ): { x: number; z: number; heading: number; speed: number; angularVel: number } {
   const clampedDt = Math.min(Math.max(dt, 0), 0.05);
-  const thrust = input.boost ? 22.5 : 13.5;
-  const turnAccel = input.boost ? 2.65 : 2.1;
+  const thrust = input.boost ? 9.2 : 5.4;
+  const turnAccel = input.boost ? 1.4 : 1.05;
 
   let speed = state.speed + input.forward * thrust * clampedDt;
   let angularVel = state.angularVel + input.turn * turnAccel * clampedDt;
