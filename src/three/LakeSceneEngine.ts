@@ -22,6 +22,7 @@ import {
   clampCameraSafeY,
   clampTargetFps,
   computeSmartContextAction,
+  evaluateBreaststrokePose,
   findReachedGate,
   getNearestRegion,
   islandWalkHeightAt,
@@ -47,6 +48,28 @@ import { BOAT_METRICS, buildLakeWorld, createLanternMesh, type AmbientLantern, t
 
 export type CameraMode = 'chase' | 'romantic' | 'firstPerson' | 'aerial';
 export type FishingVisualState = 'idle' | 'casting' | 'waiting' | 'bite' | 'caught' | 'missed';
+
+export type InteractActionKind =
+  | 'cook'
+  | 'sleep'
+  | 'tea'
+  | 'music'
+  | 'chime'
+  | 'lanternSpark'
+  | 'fishing'
+  | 'checkin'
+  | 'creature'
+  | 'npc'
+  | 'sit_bench'
+  | 'swing'
+  | 'gather_item';
+
+export interface InteractTargetInfo {
+  action: InteractActionKind;
+  spotId?: string;
+  label: string;
+  keyHint: string;
+}
 
 export interface EngineCallbacks {
   onOarStroke?: (side: 'left' | 'right', turnDir: number) => void;
@@ -75,23 +98,9 @@ export interface EngineCallbacks {
       | 'activities'
       | 'chat',
   ) => void;
-  onWorldInteract?: (
-    action:
-      | 'cook'
-      | 'sleep'
-      | 'tea'
-      | 'music'
-      | 'chime'
-      | 'lanternSpark'
-      | 'fishing'
-      | 'checkin'
-      | 'creature'
-      | 'npc'
-      | 'sit_bench'
-      | 'swing'
-      | 'gather_item',
-    spotOrTargetId?: string,
-  ) => void;
+  onWorldInteract?: (action: InteractActionKind, spotOrTargetId?: string) => void;
+  onInteractTargetChange?: (target: InteractTargetInfo | null) => void;
+  onSeatedPropChange?: (kind: 'bench' | 'swing' | null) => void;
   onAutoSteerStop?: () => void;
   onReelKey?: () => void;
   onReactionHotkey?: (index: number) => void;
@@ -110,10 +119,15 @@ const _camTarget = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _lookGoal = new THREE.Vector3();
 const _tempColor = new THREE.Color();
+const _underwaterFogColor = new THREE.Color('#1d6574');
 const _rodTipWorld = new THREE.Vector3();
 const _bobberPos = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _pointerNdc = new THREE.Vector2();
+const _seatWorldScratch = new THREE.Vector3();
+const _seatQuatScratch = new THREE.Quaternion();
+const _seatEulerScratch = new THREE.Euler(0, 0, 0, 'YXZ');
+const _targetWorldPos = new THREE.Vector3();
 
 export class LakeSceneEngine {
   private container: HTMLElement;
@@ -219,6 +233,7 @@ export class LakeSceneEngine {
   private orbitYaw = 0;
   private orbitPitch = 0;
   private orbitZoom = 1;
+  private roamCamYaw = 0;
   private isDraggingOrbit = false;
   private activePointerId: number | null = null;
   private lastPointerX = 0;
@@ -229,6 +244,16 @@ export class LakeSceneEngine {
   private strokeTimer = 0;
   private syncSendTimer = 0;
   private uiPosTimer = 0;
+  private interactScanTimer = 0;
+  private currentInteractTarget: InteractTargetInfo | null = null;
+  private lastInteractTargetKey = '';
+  private seatedProp: {
+    kind: 'bench' | 'swing';
+    spotId?: string;
+    bench?: { group: THREE.Group; seatY: number; spotId: string };
+    swing?: { pivot: THREE.Group; seat: THREE.Mesh; spotId: string; phase: number; boostTimer: number };
+  } | null = null;
+  private targetFov = 48;
   private cameraShake = 0;
   private oarImpulseBoost = 0;
   private oarRateLeft = 0;
@@ -491,6 +516,10 @@ export class LakeSceneEngine {
       }
       if (code === 'KeyH' && this.mode === 'playing') {
         this.callbacksRef.current.onQuickAction?.('dock');
+        return;
+      }
+      if (code === 'KeyB' && this.mode === 'playing') {
+        this.triggerCurrentInteractTarget();
         return;
       }
       if (code === 'Space' && this.mode === 'playing' && this.fishingState === 'bite') {
@@ -865,6 +894,9 @@ export class LakeSceneEngine {
 
   public requestTraversal(target: 'board' | 'disembark' | 'swim' | 'dive' | 'surface' | 'toggle'): void {
     this.audio.unlock();
+    if (this.seatedProp) {
+      this.clearSeatedProp();
+    }
     if (target === 'board' || (target === 'toggle' && this.traversalMode !== 'boat')) {
       this.traversalMode = 'boat';
       this.world.roamAvatarRig.group.visible = false;
@@ -878,8 +910,8 @@ export class LakeSceneEngine {
     if (this.traversalMode === 'boat') {
       const sinH = Math.sin(this.boatState.heading);
       const cosH = Math.cos(this.boatState.heading);
-      const exitX = this.boatState.x + cosH * 2.1;
-      const exitZ = this.boatState.z - sinH * 2.1;
+      const exitX = this.boatState.x + cosH * 3.65;
+      const exitZ = this.boatState.z - sinH * 3.65;
       const groundY = islandWalkHeightAt(exitX, exitZ);
       const enterLand = target === 'disembark' || (target !== 'swim' && groundY > -0.15);
       this.playerState = {
@@ -891,6 +923,7 @@ export class LakeSceneEngine {
         speed: 0,
       };
       this.traversalMode = this.playerState.mode;
+      this.roamCamYaw = this.boatState.heading;
       this.setSleeping(false);
       this.world.boat.partnerOne.visible = false;
       this.world.roamAvatarRig.group.visible = true;
@@ -1071,6 +1104,222 @@ export class LakeSceneEngine {
     }
   }
 
+  private clearSeatedProp(): void {
+    if (!this.seatedProp) return;
+    this.seatedProp = null;
+    this.callbacksRef.current.onSeatedPropChange?.(null);
+  }
+
+  public enterWorldSeat(kind: 'bench' | 'swing', spotId?: string): void {
+    if (kind === 'bench') {
+      const bench =
+        (spotId ? this.world.benches.find((b) => b.spotId === spotId) : undefined) ??
+        this.world.benches[0];
+      if (!bench) return;
+      this.setSleeping(false);
+      this.traversalMode = 'land';
+      this.world.boat.partnerOne.visible = false;
+      this.world.roamAvatarRig.group.visible = true;
+      this.seatedProp = { kind: 'bench', spotId: bench.spotId, bench };
+      this.playerState.mode = 'land';
+      this.playerState.speed = 0;
+      this.playerState.x = bench.group.position.x;
+      this.playerState.y = bench.seatY;
+      this.playerState.z = bench.group.position.z;
+      this.playerState.heading = bench.group.rotation.y + Math.PI;
+      this.roamCamYaw = this.playerState.heading;
+      this.callbacksRef.current.onTraversalChange?.('land');
+      this.callbacksRef.current.onSeatedPropChange?.('bench');
+    } else {
+      const swing =
+        (spotId ? this.world.swings.find((s) => s.spotId === spotId) : undefined) ??
+        this.world.swings[0];
+      if (!swing) return;
+      swing.boostTimer = 5.5;
+      this.setSleeping(false);
+      this.traversalMode = 'land';
+      this.world.boat.partnerOne.visible = false;
+      this.world.roamAvatarRig.group.visible = true;
+      this.seatedProp = { kind: 'swing', spotId: swing.spotId, swing };
+      swing.seat.getWorldPosition(_seatWorldScratch);
+      swing.seat.getWorldQuaternion(_seatQuatScratch);
+      _seatEulerScratch.setFromQuaternion(_seatQuatScratch, 'YXZ');
+      this.playerState.mode = 'land';
+      this.playerState.speed = 0;
+      this.playerState.x = _seatWorldScratch.x;
+      this.playerState.y = _seatWorldScratch.y + 0.05;
+      this.playerState.z = _seatWorldScratch.z;
+      this.playerState.heading = _seatEulerScratch.y;
+      this.roamCamYaw = this.playerState.heading;
+      this.callbacksRef.current.onTraversalChange?.('land');
+      this.callbacksRef.current.onSeatedPropChange?.('swing');
+    }
+  }
+
+  public triggerCurrentInteractTarget(): void {
+    const t = this.currentInteractTarget;
+    if (!t) return;
+    this.callbacksRef.current.onWorldInteract?.(t.action, t.spotId);
+  }
+
+  private resolveInteractLabel(action: InteractActionKind, targetId?: string): string {
+    switch (action) {
+      case 'cook':
+        return 'Nấu ăn trên thuyền';
+      case 'sleep':
+        return this.isSleeping ? 'Ngồi dậy đón gió' : 'Ngủ / Nghỉ trên thuyền';
+      case 'tea':
+        return 'Thưởng trà hoa sen';
+      case 'music':
+        return 'Gảy đàn bên sông';
+      case 'chime':
+        return 'Rung chuông ước';
+      case 'lanternSpark':
+        return 'Thả đèn hoa đăng';
+      case 'fishing':
+        return this.fishingState === 'bite' ? 'Giật cần ngay!' : 'Câu cá trên hồ';
+      case 'sit_bench':
+        return 'Ngồi ghế gỗ ngắm hồ';
+      case 'swing':
+        return 'Đu xích đu ven vịnh';
+      case 'gather_item':
+        return 'Nhặt kỷ vật ánh ngọc';
+      case 'creature': {
+        const cr = this.world.loveCreatures.find((c) => c.def.id === targetId);
+        return cr ? `Vuốt ve ${cr.def.name}` : 'Chạm vào sinh vật';
+      }
+      case 'npc': {
+        const npc = this.world.npcs.find((n) => n.def.id === targetId);
+        return npc ? `Trò chuyện với ${npc.def.name}` : 'Trò chuyện';
+      }
+      case 'checkin': {
+        const b = this.world.checkInBeacons.find((item) => item.spot.id === targetId);
+        return b ? `Check-in ${b.spot.name}` : 'Check-in địa điểm';
+      }
+    }
+  }
+
+  private updateInteractTarget(): void {
+    if (this.mode !== 'playing' || this.world.interactiveObjects.length === 0) {
+      if (this.lastInteractTargetKey !== '') {
+        this.lastInteractTargetKey = '';
+        this.currentInteractTarget = null;
+        this.callbacksRef.current.onInteractTargetChange?.(null);
+      }
+      return;
+    }
+
+    const originX = this.traversalMode === 'boat' ? this.boatState.x : this.playerState.x;
+    const originZ = this.traversalMode === 'boat' ? this.boatState.z : this.playerState.z;
+
+    let bestAction: InteractActionKind | null = null;
+    let bestSpotId: string | undefined;
+
+    // 1) UE5 center-reticle raycast trace (prioritizes what player directly looks at)
+    _pointerNdc.set(0, 0);
+    _raycaster.setFromCamera(_pointerNdc, this.camera);
+    const hits = _raycaster.intersectObjects(this.world.interactiveObjects, true);
+    for (const hit of hits) {
+      if (hit.distance > 16) break;
+      let cur: THREE.Object3D | null = hit.object;
+      while (cur) {
+        const act = cur.userData?.interact as InteractActionKind | undefined;
+        if (act) {
+          const tid =
+            (cur.userData?.spotId as string | undefined) ||
+            (cur.userData?.creatureId as string | undefined) ||
+            (cur.userData?.npcId as string | undefined);
+          if (act === 'gather_item' && tid) {
+            const col = this.world.collectibles.find((c) => c.spotId === tid);
+            if (col?.collected) break;
+          }
+          const isBoatProp =
+            act === 'cook' || act === 'sleep' || act === 'tea' || act === 'music' || act === 'chime' || act === 'lanternSpark';
+          if (isBoatProp && hit.distance > 5.5) break;
+          bestAction = act;
+          bestSpotId = tid;
+          break;
+        }
+        cur = cur.parent;
+      }
+      if (bestAction) break;
+    }
+
+    // 2) Fallback: closest world interactive prop within natural reach (non-boat props)
+    if (!bestAction) {
+      let bestDistSq = 10.5 * 10.5;
+      for (const obj of this.world.interactiveObjects) {
+        const act = obj.userData?.interact as InteractActionKind | undefined;
+        if (!act) continue;
+        if (
+          act === 'cook' ||
+          act === 'sleep' ||
+          act === 'tea' ||
+          act === 'music' ||
+          act === 'chime' ||
+          act === 'lanternSpark'
+        ) {
+          continue;
+        }
+        const tid =
+          (obj.userData?.spotId as string | undefined) ||
+          (obj.userData?.creatureId as string | undefined) ||
+          (obj.userData?.npcId as string | undefined);
+        if (act === 'gather_item' && tid) {
+          const col = this.world.collectibles.find((c) => c.spotId === tid);
+          if (col?.collected) continue;
+        }
+        if (act === 'checkin' && tid && this.visitedCheckIns.has(tid)) continue;
+        obj.getWorldPosition(_targetWorldPos);
+        const dx = _targetWorldPos.x - originX;
+        const dz = _targetWorldPos.z - originZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestAction = act;
+          bestSpotId = tid;
+        }
+      }
+    }
+
+    const nextKey = bestAction ? `${bestAction}:${bestSpotId ?? ''}` : '';
+    if (nextKey !== this.lastInteractTargetKey) {
+      this.lastInteractTargetKey = nextKey;
+      if (bestAction) {
+        this.currentInteractTarget = {
+          action: bestAction,
+          spotId: bestSpotId,
+          label: this.resolveInteractLabel(bestAction, bestSpotId),
+          keyHint: 'B',
+        };
+      } else {
+        this.currentInteractTarget = null;
+      }
+      this.callbacksRef.current.onInteractTargetChange?.(this.currentInteractTarget);
+    }
+  }
+
+  private spawnSplashBurst(x: number, y: number, z: number, count: number, strength: number): void {
+    const sp = this.world.splashParticles;
+    const posAttr = sp.points.geometry.attributes.position as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    const total = sp.ages.length;
+    for (let i = 0; i < count; i++) {
+      const idx = sp.cursor % total;
+      sp.cursor = (sp.cursor + 1) % total;
+      const ang = Math.random() * Math.PI * 2;
+      const horiz = (0.8 + Math.random() * 1.4) * strength;
+      arr[idx * 3] = x + Math.cos(ang) * 0.25;
+      arr[idx * 3 + 1] = y + 0.06;
+      arr[idx * 3 + 2] = z + Math.sin(ang) * 0.25;
+      sp.velocities[idx * 3] = Math.cos(ang) * horiz;
+      sp.velocities[idx * 3 + 1] = (1.6 + Math.random() * 1.9) * strength;
+      sp.velocities[idx * 3 + 2] = Math.sin(ang) * horiz;
+      sp.ages[idx] = 0;
+    }
+    posAttr.needsUpdate = true;
+  }
+
   public markCollectibleGathered(spotId?: string): boolean {
     if (!spotId) return false;
     const item = this.world.collectibles.find((c) => c.spotId === spotId);
@@ -1106,6 +1355,10 @@ export class LakeSceneEngine {
     };
     this.remoteBoatTarget = null;
     this.autoSteerTarget = null;
+    this.clearSeatedProp();
+    this.currentInteractTarget = null;
+    this.lastInteractTargetKey = '';
+    this.callbacksRef.current.onInteractTargetChange?.(null);
     this.completedGates.clear();
     this.visitedCheckIns.clear();
     for (const g of this.world.gates) {
@@ -1201,9 +1454,14 @@ export class LakeSceneEngine {
     this.hemiLight.groundColor.lerp(_tempColor, alpha);
     this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, mood.hemiIntensity, alpha);
 
-    _tempColor.set(mood.fogColor);
-    this.fog.color.lerp(_tempColor, alpha);
-    this.fog.density = THREE.MathUtils.lerp(this.fog.density, mood.fogDensity, alpha);
+    if (this.traversalMode === 'dive') {
+      this.fog.color.lerp(_underwaterFogColor, alpha);
+      this.fog.density = THREE.MathUtils.lerp(this.fog.density, Math.max(0.011, mood.fogDensity * 3.2), alpha);
+    } else {
+      _tempColor.set(mood.fogColor);
+      this.fog.color.lerp(_tempColor, alpha);
+      this.fog.density = THREE.MathUtils.lerp(this.fog.density, mood.fogDensity, alpha);
+    }
 
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(
       this.renderer.toneMappingExposure,
@@ -1212,8 +1470,12 @@ export class LakeSceneEngine {
     );
 
     const glowStrength = mood.lanternGlow;
-    for (const light of this.world.lanternLights) {
-      light.intensity = THREE.MathUtils.lerp(light.intensity, glowStrength * 3.4, alpha);
+    const tNow = this.elapsed;
+    for (let i = 0; i < this.world.lanternLights.length; i++) {
+      const light = this.world.lanternLights[i];
+      // Subtle organic candle/lantern micro-flicker
+      const flicker = 1 + Math.sin(tNow * 6.2 + i * 2.1) * 0.045 + Math.cos(tNow * 11.4 + i) * 0.02;
+      light.intensity = THREE.MathUtils.lerp(light.intensity, glowStrength * 3.4 * flicker, alpha);
     }
     for (const sprite of this.world.lanternGlowSprites) {
       sprite.material.opacity = THREE.MathUtils.lerp(
@@ -1245,8 +1507,14 @@ export class LakeSceneEngine {
       Math.abs(this.touchInput.forward) > 0.05 ||
       Math.abs(this.touchInput.turn) > 0.05;
 
-    let forward = THREE.MathUtils.clamp(kbForward + this.touchInput.forward, -0.8, 1);
+    let forward = THREE.MathUtils.clamp(kbForward + this.touchInput.forward, -1, 1);
     let turn = THREE.MathUtils.clamp(kbTurn + this.touchInput.turn, -1, 1);
+    // Preserve pure 360-degree circular vector magnitude on diagonals without shrinking backward angles
+    const inputMag = Math.hypot(forward, turn);
+    if (inputMag > 1) {
+      forward /= inputMag;
+      turn /= inputMag;
+    }
     const wantsBoost = this.keys.has('Space') || this.touchInput.boost || this.oarImpulseBoost > 0.2;
     const canBoost = wantsBoost && this.stamina > 6;
     const isMovingInput = Math.abs(forward) > 0.05 || Math.abs(turn) > 0.05;
@@ -1338,6 +1606,16 @@ export class LakeSceneEngine {
           const side: 'left' | 'right' =
             turn > 0 ? 'right' : turn < 0 ? 'left' : Math.random() > 0.5 ? 'left' : 'right';
           this.audio.playOarSplash(canBoost ? 0.95 : 0.72);
+          const sideSign = side === 'left' ? -1 : 1;
+          const cosH = Math.cos(this.boatState.heading);
+          const sinH = Math.sin(this.boatState.heading);
+          this.spawnSplashBurst(
+            this.boatState.x + cosH * sideSign * 1.45,
+            0.05,
+            this.boatState.z - sinH * sideSign * 1.45,
+            10,
+            canBoost ? 1.15 : 0.85,
+          );
           this.callbacksRef.current.onOarStroke?.(side, turn);
         }
       } else {
@@ -1363,17 +1641,34 @@ export class LakeSceneEngine {
         }
       }
     } else {
-      // Free-roam character traversal on islands, surface swimming & underwater diving!
-      const yawRef = this.boatState.heading + this.orbitYaw;
+      // True 360-degree camera-relative movement (decoupled from boat heading & character turn to prevent spin feedback!)
+      const romOffset = this.cameraMode === 'romantic' ? 0.36 : 0;
+      const yawRef = this.roamCamYaw + romOffset + this.orbitYaw;
       const forwardWorldX = -Math.sin(yawRef);
       const forwardWorldZ = -Math.cos(yawRef);
       const rightWorldX = Math.cos(yawRef);
       const rightWorldZ = -Math.sin(yawRef);
-      // Note: turn > 0 means A/Left steering
+      // Note: turn > 0 means left (-rightWorld); forward > 0 means straight ahead of camera
       const strafe = -turn;
       const moveX = forwardWorldX * forward + rightWorldX * strafe;
       const moveZ = forwardWorldZ * forward + rightWorldZ * strafe;
 
+      if (this.seatedProp) {
+        if (hasManualInput) {
+          this.clearSeatedProp();
+        } else {
+          this.playerState.speed = 0;
+          // Damp boat drift slowly when player stepped off
+          this.boatState.speed *= Math.pow(0.92, dt * 60 * 0.25);
+          // Skip walk/swim step while physically seated on bench or swing
+          this.syncSendTimer += dt;
+          if (this.syncSendTimer >= 0.1 && (Math.abs(this.boatState.speed) > 0.05 || Math.abs(this.boatState.angularVel) > 0.05)) {
+            this.syncSendTimer = 0;
+            this.callbacksRef.current.onBoatSync?.({ ...this.boatState });
+          }
+          return;
+        }
+      }
       const wantsDive = this.keys.has('KeyZ') || this.divePressed;
       const wantsSurface = this.keys.has('KeyX') || this.surfacePressed || (this.playerState.mode === 'dive' && wantsBoost);
       const prevMode = this.playerState.mode;
@@ -1391,8 +1686,13 @@ export class LakeSceneEngine {
       if (this.playerState.mode !== prevMode) {
         this.traversalMode = this.playerState.mode;
         this.audio.setUnderwater(this.traversalMode === 'dive');
-        if (this.traversalMode === 'dive') this.audio.playDiveSplash();
-        else if (this.traversalMode === 'swim') this.audio.playSwimStroke();
+        if (this.traversalMode === 'dive') {
+          this.audio.playDiveSplash();
+          this.spawnSplashBurst(this.playerState.x, 0.05, this.playerState.z, 16, 1.25);
+        } else if (this.traversalMode === 'swim') {
+          this.audio.playSwimStroke();
+          this.spawnSplashBurst(this.playerState.x, 0.04, this.playerState.z, 10, 0.85);
+        }
         this.callbacksRef.current.onTraversalChange?.(this.traversalMode);
       } else if (this.playerState.speed > 0.6) {
         if (this.playerState.wading) this.audio.playWadeSplash();
@@ -1456,20 +1756,22 @@ export class LakeSceneEngine {
     const sleepGoal = this.isSleeping ? 1 : 0;
     const prevSleepBlend = this.sleepBlend;
     this.sleepBlend = THREE.MathUtils.damp(this.sleepBlend, sleepGoal, 4.4, dt);
-    const sleepArcLift = Math.sin(this.sleepBlend * Math.PI) * 0.14;
+    const sleepArcLift = Math.sin(this.sleepBlend * Math.PI) * 0.11;
     const seatedY = BOAT_METRICS.seatCushionTopY;
-    const supineY = BOAT_METRICS.berthQuiltTopY + CHIBI_SUPINE_HALF_DEPTH - 0.005; // 0.682: torso back 0.497 above quilt (0.472), head back 0.520 kissing pillow (0.515)
+    // Supine back (local +Z = 0.185) rests flush ON TOP of quilt without sinking through or hovering
+    const supineY = BOAT_METRICS.berthQuiltTopY + Math.max(CHIBI_SUPINE_HALF_DEPTH - 0.013, 0.17);
     const seatedZ = BOAT_METRICS.seatZ;
-    const supineZ = BOAT_METRICS.berthCenterZ - 0.27; // 0.96: head center 1.67 on pillow (1.68), crown 1.835 clear of headboard (1.89)
+    // Chibi head center is +0.71m along torso +Y -> align head dead-center on pillow!
+    const supineZ = BOAT_METRICS.berthPillowZ - 0.71;
 
     // 1-vs-2 STRICT boat occupants: solo sits centered; partner appears when connected!
     boat.partnerTwoVisibleGroup.visible = this.partnerConnected;
     const p1TargetX = this.isSleeping
-      ? (this.partnerConnected ? -0.22 : 0.0)
-      : (this.partnerConnected ? (this.holdHandsTimer > 0 ? -0.17 : -0.24) : 0.0);
+      ? (this.partnerConnected ? -BOAT_METRICS.pillowOffsetX : 0.0)
+      : (this.partnerConnected ? (this.holdHandsTimer > 0 ? -0.22 : -BOAT_METRICS.pillowOffsetX) : 0.0);
     const p2TargetX = this.isSleeping
-      ? 0.22
-      : (this.holdHandsTimer > 0 ? 0.17 : 0.24);
+      ? BOAT_METRICS.pillowOffsetX
+      : (this.holdHandsTimer > 0 ? 0.22 : BOAT_METRICS.pillowOffsetX);
     const p1TargetY = THREE.MathUtils.lerp(seatedY, supineY, this.sleepBlend) + (Math.abs(this.sleepBlend - prevSleepBlend) > 0.0005 ? sleepArcLift : 0);
     const p2TargetY = p1TargetY;
     const p1TargetZ = THREE.MathUtils.lerp(seatedZ, supineZ, this.sleepBlend);
@@ -1483,32 +1785,32 @@ export class LakeSceneEngine {
     boat.partnerTwo.position.y = THREE.MathUtils.lerp(boat.partnerTwo.position.y, p2TargetY, Math.min(1, dt * 12));
     boat.partnerTwo.position.z = THREE.MathUtils.lerp(boat.partnerTwo.position.z, p2TargetZ, Math.min(1, dt * 10));
 
-    // Gentle breathing, rowing lean, or supine reclining posture (+PI/2 - 0.04 rests head cleanly on pillow!)
+    // Play Together cozy supine pose: flat on mattress/quilt with gentle chest breathing
     const p1LeanTarget = Math.sin(this.boatState.leftOarPhase) * 0.055 * this.oarAmpLeft;
     const p2LeanTarget = Math.sin(this.boatState.rightOarPhase + 0.25) * 0.055 * this.oarAmpRight;
     this.p1RowLean = THREE.MathUtils.damp(this.p1RowLean, p1LeanTarget, 5.5, dt);
     this.p2RowLean = THREE.MathUtils.damp(this.p2RowLean, p2LeanTarget, 5.5, dt);
     const p1PitchTarget = this.isSleeping
-      ? Math.PI / 2 - 0.04 + Math.sin(t * 0.9) * 0.01
+      ? Math.PI / 2 - 0.02 + Math.sin(t * 1.1) * 0.012
       : this.p1RowLean + Math.sin(t * 1.15) * 0.014;
     const p2PitchTarget = this.isSleeping
-      ? Math.PI / 2 - 0.04 + Math.cos(t * 0.9) * 0.01
+      ? Math.PI / 2 - 0.02 + Math.cos(t * 1.1) * 0.012
       : this.p2RowLean + Math.cos(t * 1.05) * 0.014;
     boat.partnerOne.rotation.x = THREE.MathUtils.lerp(boat.partnerOne.rotation.x, p1PitchTarget, postureLerp);
     boat.partnerTwo.rotation.x = THREE.MathUtils.lerp(boat.partnerTwo.rotation.x, p2PitchTarget, postureLerp);
     boat.partnerOne.rotation.z = this.isSleeping
-      ? (this.partnerConnected ? -0.04 : 0)
+      ? (this.partnerConnected ? -0.05 : 0)
       : (this.holdHandsTimer > 0 && this.partnerConnected ? -0.09 : swayDance * 0.6);
     boat.partnerTwo.rotation.z = this.isSleeping
-      ? 0.04
+      ? 0.05
       : (this.holdHandsTimer > 0 ? 0.09 : swayDance * 0.6);
 
-    // Articulated hip, knee, shoulder, and head joints (relaxed slight knee bend keeps shoes inside footboard; arms rest on belly/quilt!)
-    const hipGoal = this.isSleeping ? -Math.PI / 2 + 0.05 : 0;
-    const kneeGoal = this.isSleeping ? 0.22 : -Math.PI / 2 + 0.12;
-    const armSleepGoal = 0.52;
-    const p1ArmGoal = this.isSleeping ? armSleepGoal : Math.sin(this.boatState.leftOarPhase) * 0.12 * this.oarAmpLeft;
-    const p2ArmGoal = this.isSleeping ? armSleepGoal : Math.sin(this.boatState.rightOarPhase) * 0.12 * this.oarAmpRight;
+    // Play Together relaxed straight-leg sleeping pose (head centered on pillow, arms resting gently beside chest/quilt)
+    const hipGoal = this.isSleeping ? -Math.PI / 2 : 0;
+    const kneeGoal = this.isSleeping ? 0.06 : -Math.PI / 2 + 0.12;
+    const armSleepGoal = 0.34;
+    const p1ArmGoal = this.isSleeping ? armSleepGoal + Math.sin(t * 1.1) * 0.02 : Math.sin(this.boatState.leftOarPhase) * 0.12 * this.oarAmpLeft;
+    const p2ArmGoal = this.isSleeping ? armSleepGoal + Math.cos(t * 1.1) * 0.02 : Math.sin(this.boatState.rightOarPhase) * 0.12 * this.oarAmpRight;
 
     const p1Rig = boat.partnerOneRig;
     p1Rig.legsPivot.rotation.x = THREE.MathUtils.lerp(p1Rig.legsPivot.rotation.x, hipGoal, postureLerp);
@@ -1516,14 +1818,21 @@ export class LakeSceneEngine {
     p1Rig.rightKneePivot.rotation.x = THREE.MathUtils.lerp(p1Rig.rightKneePivot.rotation.x, kneeGoal, postureLerp);
     p1Rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(p1Rig.leftArmPivot.rotation.x, p1ArmGoal, postureLerp);
     p1Rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(p1Rig.rightArmPivot.rotation.x, p1ArmGoal, postureLerp);
-    p1Rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(p1Rig.leftArmPivot.rotation.z, this.isSleeping ? 0.18 : 0, postureLerp);
-    p1Rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(p1Rig.rightArmPivot.rotation.z, this.isSleeping ? -0.18 : 0, postureLerp);
+    p1Rig.leftArmPivot.rotation.y = 0;
+    p1Rig.rightArmPivot.rotation.y = 0;
+    p1Rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(p1Rig.leftArmPivot.rotation.z, this.isSleeping ? -0.22 : 0, postureLerp);
+    p1Rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(p1Rig.rightArmPivot.rotation.z, this.isSleeping ? 0.22 : 0, postureLerp);
     p1Rig.headGroup.rotation.y = THREE.MathUtils.lerp(
       p1Rig.headGroup.rotation.y,
-      this.isSleeping && this.partnerConnected ? -0.12 : 0,
+      this.isSleeping && this.partnerConnected ? -0.14 : 0,
       postureLerp,
     );
-    p1Rig.headGroup.rotation.x = THREE.MathUtils.lerp(p1Rig.headGroup.rotation.x, this.isSleeping ? 0.06 : 0, postureLerp);
+    p1Rig.headGroup.rotation.x = THREE.MathUtils.lerp(p1Rig.headGroup.rotation.x, this.isSleeping ? -0.06 : 0, postureLerp);
+    p1Rig.headGroup.rotation.z = THREE.MathUtils.lerp(
+      p1Rig.headGroup.rotation.z,
+      this.isSleeping && this.partnerConnected ? -0.06 : 0,
+      postureLerp,
+    );
 
     const p2Rig = boat.partnerTwoRig;
     p2Rig.legsPivot.rotation.x = THREE.MathUtils.lerp(p2Rig.legsPivot.rotation.x, hipGoal, postureLerp);
@@ -1531,14 +1840,21 @@ export class LakeSceneEngine {
     p2Rig.rightKneePivot.rotation.x = THREE.MathUtils.lerp(p2Rig.rightKneePivot.rotation.x, kneeGoal, postureLerp);
     p2Rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(p2Rig.leftArmPivot.rotation.x, p2ArmGoal, postureLerp);
     p2Rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(p2Rig.rightArmPivot.rotation.x, p2ArmGoal, postureLerp);
-    p2Rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(p2Rig.leftArmPivot.rotation.z, this.isSleeping ? 0.18 : 0, postureLerp);
-    p2Rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(p2Rig.rightArmPivot.rotation.z, this.isSleeping ? -0.18 : 0, postureLerp);
+    p2Rig.leftArmPivot.rotation.y = 0;
+    p2Rig.rightArmPivot.rotation.y = 0;
+    p2Rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(p2Rig.leftArmPivot.rotation.z, this.isSleeping ? -0.22 : 0, postureLerp);
+    p2Rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(p2Rig.rightArmPivot.rotation.z, this.isSleeping ? 0.22 : 0, postureLerp);
     p2Rig.headGroup.rotation.y = THREE.MathUtils.lerp(
       p2Rig.headGroup.rotation.y,
-      this.isSleeping ? 0.12 : 0,
+      this.isSleeping ? 0.14 : 0,
       postureLerp,
     );
-    p2Rig.headGroup.rotation.x = THREE.MathUtils.lerp(p2Rig.headGroup.rotation.x, this.isSleeping ? 0.06 : 0, postureLerp);
+    p2Rig.headGroup.rotation.x = THREE.MathUtils.lerp(p2Rig.headGroup.rotation.x, this.isSleeping ? -0.06 : 0, postureLerp);
+    p2Rig.headGroup.rotation.z = THREE.MathUtils.lerp(
+      p2Rig.headGroup.rotation.z,
+      this.isSleeping ? 0.06 : 0,
+      postureLerp,
+    );
 
     // Gentle amber sleeping berth bedside lamp (zero white blowout!) & soft silk curtain breeze
     const berth = boat.sleepingBerth;
@@ -1672,9 +1988,8 @@ export class LakeSceneEngine {
         _bobberPos.y = bobY;
         rig.bobber.position.copy(_bobberPos);
 
-        // Compute rod tip in world space & fill 12-segment catenary curve
-        boat.hullTilt.updateWorldMatrix(true, false);
-        rig.rodPivot.updateWorldMatrix(true, false);
+        // Compute rod tip in world space (including hullScale 1.42x) & fill 12-segment catenary curve
+        boat.root.updateMatrixWorld(true);
         _rodTipWorld.copy(rig.rodTipLocal).applyMatrix4(rig.rodPivot.matrixWorld);
         const lineAttr = rig.line.geometry.attributes.position as THREE.BufferAttribute;
         const lArr = lineAttr.array as Float32Array;
@@ -2078,7 +2393,40 @@ export class LakeSceneEngine {
       const poseAlpha = Math.min(1, dt * 8.5);
       // Hide ONLY local player's head in first-person POV so camera never clips inside hair while keeping arms/torso/legs visible!
       roam.headGroup.visible = this.cameraMode !== 'firstPerson';
-      if (this.traversalMode === 'land') {
+      if (this.seatedProp) {
+        // Physical world seating locked to bench plank or swaying swing seat!
+        if (this.seatedProp.kind === 'bench' && this.seatedProp.bench) {
+          const b = this.seatedProp.bench;
+          roam.group.position.set(b.group.position.x, b.seatY, b.group.position.z);
+          roam.group.rotation.set(0, b.group.rotation.y + Math.PI, Math.sin(t * 0.85) * 0.015);
+          this.playerState.x = b.group.position.x;
+          this.playerState.y = b.seatY;
+          this.playerState.z = b.group.position.z;
+          this.playerState.heading = b.group.rotation.y + Math.PI;
+        } else if (this.seatedProp.kind === 'swing' && this.seatedProp.swing) {
+          const sw = this.seatedProp.swing;
+          sw.pivot.updateWorldMatrix(true, true);
+          sw.seat.getWorldPosition(_seatWorldScratch);
+          sw.seat.getWorldQuaternion(_seatQuatScratch);
+          _seatEulerScratch.setFromQuaternion(_seatQuatScratch, 'YXZ');
+          roam.group.position.set(_seatWorldScratch.x, _seatWorldScratch.y + 0.05, _seatWorldScratch.z);
+          roam.group.rotation.set(sw.pivot.rotation.x * 0.35, _seatEulerScratch.y, 0);
+          this.playerState.x = _seatWorldScratch.x;
+          this.playerState.y = _seatWorldScratch.y + 0.05;
+          this.playerState.z = _seatWorldScratch.z;
+          this.playerState.heading = _seatEulerScratch.y;
+        }
+        roam.headGroup.rotation.x = THREE.MathUtils.lerp(roam.headGroup.rotation.x, 0.04, poseAlpha);
+        roam.legsPivot.rotation.x = THREE.MathUtils.lerp(roam.legsPivot.rotation.x, 0, poseAlpha);
+        roam.leftKneePivot.rotation.x = THREE.MathUtils.lerp(roam.leftKneePivot.rotation.x, -Math.PI / 2 + 0.14, poseAlpha);
+        roam.rightKneePivot.rotation.x = THREE.MathUtils.lerp(roam.rightKneePivot.rotation.x, -Math.PI / 2 + 0.14, poseAlpha);
+        roam.leftArmPivot.rotation.x = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.x, this.seatedProp.kind === 'swing' ? 0.55 : 0.22, poseAlpha);
+        roam.rightArmPivot.rotation.x = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.x, this.seatedProp.kind === 'swing' ? 0.55 : 0.22, poseAlpha);
+        roam.leftArmPivot.rotation.y = 0;
+        roam.rightArmPivot.rotation.y = 0;
+        roam.leftArmPivot.rotation.z = this.seatedProp.kind === 'swing' ? -0.18 : 0.06;
+        roam.rightArmPivot.rotation.z = this.seatedProp.kind === 'swing' ? 0.18 : -0.06;
+      } else if (this.traversalMode === 'land') {
         const stride = Math.sin(t * (this.playerState.wading ? 7.8 : 10.5)) * (this.playerState.wading ? 0.42 : 0.55) * moveRatio;
         roam.group.position.set(this.playerState.x, this.playerState.y + CHIBI_STANDING_FOOT_OFFSET, this.playerState.z);
         roam.group.rotation.x = THREE.MathUtils.lerp(roam.group.rotation.x, 0, poseAlpha);
@@ -2094,73 +2442,70 @@ export class LakeSceneEngine {
         roam.leftArmPivot.rotation.z = this.playerState.wading ? -0.32 : 0;
         roam.rightArmPivot.rotation.z = this.playerState.wading ? 0.32 : 0;
       } else if (this.traversalMode === 'swim' && this.playerState.speed <= 0.25) {
-        // Idle treading water: upright buoyed torso, gentle wave bob, arms sculling cleanly IN FRONT of chest (arx > 0!)
-        const bob = Math.sin(t * 1.9) * 0.035;
-        const scull = Math.sin(t * 3.0);
-        roam.group.position.set(this.playerState.x, -0.22 + bob, this.playerState.z);
-        roam.group.rotation.x = THREE.MathUtils.lerp(roam.group.rotation.x, -0.12, poseAlpha);
-        roam.group.rotation.z = THREE.MathUtils.lerp(roam.group.rotation.z, Math.sin(t * 1.3) * 0.03, poseAlpha);
-        roam.headGroup.rotation.x = THREE.MathUtils.lerp(roam.headGroup.rotation.x, 0.18, poseAlpha);
-        roam.legsPivot.rotation.x = THREE.MathUtils.lerp(roam.legsPivot.rotation.x, -1.55, poseAlpha);
-        roam.leftKneePivot.rotation.x = scull * 0.22;
-        roam.rightKneePivot.rotation.x = -scull * 0.22;
-        roam.leftArmPivot.rotation.x = 0.72 + Math.cos(t * 3.0) * 0.18;
-        roam.rightArmPivot.rotation.x = 0.72 + Math.cos(t * 3.0) * 0.18;
-        roam.leftArmPivot.rotation.y = 0.35 + scull * 0.35;
-        roam.rightArmPivot.rotation.y = -0.35 - scull * 0.35;
-        roam.leftArmPivot.rotation.z = -0.22;
-        roam.rightArmPivot.rotation.z = 0.22;
+        const pose = evaluateBreaststrokePose('tread', t, this.playerState.speed);
+        roam.group.position.set(this.playerState.x, pose.bodyYOffset, this.playerState.z);
+        roam.group.rotation.x = THREE.MathUtils.lerp(roam.group.rotation.x, pose.bodyPitchX, poseAlpha);
+        roam.group.rotation.z = THREE.MathUtils.lerp(roam.group.rotation.z, pose.bodyRollZ, poseAlpha);
+        roam.headGroup.rotation.x = THREE.MathUtils.lerp(roam.headGroup.rotation.x, pose.headPitchX, poseAlpha);
+        roam.legsPivot.rotation.x = THREE.MathUtils.lerp(roam.legsPivot.rotation.x, pose.hipPitchX, poseAlpha);
+        roam.leftKneePivot.rotation.x = THREE.MathUtils.lerp(roam.leftKneePivot.rotation.x, pose.leftKneeX, poseAlpha);
+        roam.rightKneePivot.rotation.x = THREE.MathUtils.lerp(roam.rightKneePivot.rotation.x, pose.rightKneeX, poseAlpha);
+        roam.leftArmPivot.rotation.x = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.x, pose.leftArmX, poseAlpha);
+        roam.rightArmPivot.rotation.x = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.x, pose.rightArmX, poseAlpha);
+        roam.leftArmPivot.rotation.y = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.y, pose.leftArmY, poseAlpha);
+        roam.rightArmPivot.rotation.y = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.y, pose.rightArmY, poseAlpha);
+        roam.leftArmPivot.rotation.z = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.z, pose.leftArmZ, poseAlpha);
+        roam.rightArmPivot.rotation.z = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.z, pose.rightArmZ, poseAlpha);
       } else if (this.traversalMode === 'swim') {
-        // Sleek chibi breaststroke (45° forward tilt, head lifted above water, arms reaching FORWARD & sweeping WIDE via arx > 0 & +/-ry, straight trailing flutter kick!)
-        const bob = Math.sin(t * 2.2) * 0.03;
-        const phase = t * 4.4;
-        const reach = Math.sin(phase) * 0.5 + 0.5; // 1 = arms extended forward, 0 = pulled wide outward
-        const kick = Math.sin(phase * 1.5);
-        roam.group.position.set(this.playerState.x, -0.26 + bob, this.playerState.z);
-        roam.group.rotation.x = THREE.MathUtils.lerp(roam.group.rotation.x, -0.78, poseAlpha);
-        roam.group.rotation.z = THREE.MathUtils.lerp(roam.group.rotation.z, Math.sin(phase * 0.5) * 0.04, poseAlpha);
-        roam.headGroup.rotation.x = THREE.MathUtils.lerp(roam.headGroup.rotation.x, 0.84, poseAlpha);
-        roam.legsPivot.rotation.x = THREE.MathUtils.lerp(roam.legsPivot.rotation.x, -2.28 + kick * 0.08, poseAlpha);
-        roam.leftKneePivot.rotation.x = Math.max(-0.08, kick * 0.26);
-        roam.rightKneePivot.rotation.x = Math.max(-0.08, -kick * 0.26);
-        roam.leftArmPivot.rotation.x = 1.42 + reach * 0.56; // +1.42 pull -> +1.98 reach forward ahead of head!
-        roam.rightArmPivot.rotation.x = 1.42 + reach * 0.56;
-        roam.leftArmPivot.rotation.y = (1 - reach) * 0.78; // positive sweeps LEFT arm outward!
-        roam.rightArmPivot.rotation.y = -(1 - reach) * 0.78; // negative sweeps RIGHT arm outward!
-        roam.leftArmPivot.rotation.z = -0.18 - (1 - reach) * 0.24;
-        roam.rightArmPivot.rotation.z = 0.18 + (1 - reach) * 0.24;
+        const pose = evaluateBreaststrokePose('swim', t, this.playerState.speed);
+        roam.group.position.set(this.playerState.x, pose.bodyYOffset, this.playerState.z);
+        roam.group.rotation.x = THREE.MathUtils.lerp(roam.group.rotation.x, pose.bodyPitchX, poseAlpha);
+        roam.group.rotation.z = THREE.MathUtils.lerp(roam.group.rotation.z, pose.bodyRollZ, poseAlpha);
+        roam.headGroup.rotation.x = THREE.MathUtils.lerp(roam.headGroup.rotation.x, pose.headPitchX, poseAlpha);
+        roam.legsPivot.rotation.x = THREE.MathUtils.lerp(roam.legsPivot.rotation.x, pose.hipPitchX, poseAlpha);
+        roam.leftKneePivot.rotation.x = THREE.MathUtils.lerp(roam.leftKneePivot.rotation.x, pose.leftKneeX, poseAlpha);
+        roam.rightKneePivot.rotation.x = THREE.MathUtils.lerp(roam.rightKneePivot.rotation.x, pose.rightKneeX, poseAlpha);
+        roam.leftArmPivot.rotation.x = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.x, pose.leftArmX, poseAlpha);
+        roam.rightArmPivot.rotation.x = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.x, pose.rightArmX, poseAlpha);
+        roam.leftArmPivot.rotation.y = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.y, pose.leftArmY, poseAlpha);
+        roam.rightArmPivot.rotation.y = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.y, pose.rightArmY, poseAlpha);
+        roam.leftArmPivot.rotation.z = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.z, pose.leftArmZ, poseAlpha);
+        roam.rightArmPivot.rotation.z = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.z, pose.rightArmZ, poseAlpha);
       } else {
-        // Sleek underwater diving stroke with arms extended ahead and smooth trailing kick
-        const stroke = Math.sin(t * 4.8);
-        const sweep = Math.cos(t * 4.8);
+        const pose = evaluateBreaststrokePose('dive', t, this.playerState.speed);
         roam.group.position.set(this.playerState.x, this.playerState.y, this.playerState.z);
-        roam.group.rotation.x = THREE.MathUtils.lerp(roam.group.rotation.x, -1.18, poseAlpha);
-        roam.group.rotation.z = THREE.MathUtils.lerp(roam.group.rotation.z, 0, poseAlpha);
-        roam.headGroup.rotation.x = THREE.MathUtils.lerp(roam.headGroup.rotation.x, 0.92, poseAlpha);
-        roam.legsPivot.rotation.x = THREE.MathUtils.lerp(roam.legsPivot.rotation.x, -1.96 + stroke * 0.12, poseAlpha);
-        roam.leftKneePivot.rotation.x = Math.max(-0.08, stroke * 0.28);
-        roam.rightKneePivot.rotation.x = Math.max(-0.08, -stroke * 0.28);
-        roam.leftArmPivot.rotation.x = 1.85 + sweep * 0.35;
-        roam.rightArmPivot.rotation.x = 1.85 - sweep * 0.35;
-        roam.leftArmPivot.rotation.y = Math.max(0, -stroke) * 0.55;
-        roam.rightArmPivot.rotation.y = -Math.max(0, stroke) * 0.55;
-        roam.leftArmPivot.rotation.z = -0.15;
-        roam.rightArmPivot.rotation.z = 0.15;
+        roam.group.rotation.x = THREE.MathUtils.lerp(roam.group.rotation.x, pose.bodyPitchX, poseAlpha);
+        roam.group.rotation.z = THREE.MathUtils.lerp(roam.group.rotation.z, pose.bodyRollZ, poseAlpha);
+        roam.headGroup.rotation.x = THREE.MathUtils.lerp(roam.headGroup.rotation.x, pose.headPitchX, poseAlpha);
+        roam.legsPivot.rotation.x = THREE.MathUtils.lerp(roam.legsPivot.rotation.x, pose.hipPitchX, poseAlpha);
+        roam.leftKneePivot.rotation.x = THREE.MathUtils.lerp(roam.leftKneePivot.rotation.x, pose.leftKneeX, poseAlpha);
+        roam.rightKneePivot.rotation.x = THREE.MathUtils.lerp(roam.rightKneePivot.rotation.x, pose.rightKneeX, poseAlpha);
+        roam.leftArmPivot.rotation.x = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.x, pose.leftArmX, poseAlpha);
+        roam.rightArmPivot.rotation.x = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.x, pose.rightArmX, poseAlpha);
+        roam.leftArmPivot.rotation.y = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.y, pose.leftArmY, poseAlpha);
+        roam.rightArmPivot.rotation.y = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.y, pose.rightArmY, poseAlpha);
+        roam.leftArmPivot.rotation.z = THREE.MathUtils.lerp(roam.leftArmPivot.rotation.z, pose.leftArmZ, poseAlpha);
+        roam.rightArmPivot.rotation.z = THREE.MathUtils.lerp(roam.rightArmPivot.rotation.z, pose.rightArmZ, poseAlpha);
       }
     } else {
       roam.headGroup.visible = true;
       roam.group.visible = false;
     }
 
-    // Surface ripple rings & foam droplets synced with swimming/wading
+    // Surface ripple rings & foam droplets synced with breaststroke propulsion pulse
+    const swimPulse =
+      this.traversalMode === 'swim'
+        ? evaluateBreaststrokePose(this.playerState.speed <= 0.25 ? 'tread' : 'swim', t, this.playerState.speed).strokePulse
+        : 0.25;
     this.world.swimRipples.forEach((ring, idx) => {
       if (inSurfaceWater) {
-        const cycle = (t * 0.72 + idx / this.world.swimRipples.length) % 1;
+        const cycle = (t * (0.62 + swimPulse * 0.14) + idx / this.world.swimRipples.length) % 1;
         ring.visible = true;
-        ring.position.set(this.playerState.x, 0.035, this.playerState.z);
-        const maxScale = this.playerState.speed > 0.25 ? 2.4 : 1.5;
+        ring.position.set(this.playerState.x, 0.03, this.playerState.z);
+        const maxScale = (this.playerState.speed > 0.25 ? 1.55 : 1.15) + swimPulse * 0.35;
         ring.scale.setScalar(0.55 + cycle * maxScale);
-        (ring.material as THREE.MeshBasicMaterial).opacity = Math.sin(cycle * Math.PI) * (this.playerState.speed > 0.25 ? 0.56 : 0.32);
+        (ring.material as THREE.MeshBasicMaterial).opacity =
+          Math.sin(cycle * Math.PI) * (this.playerState.speed > 0.25 ? 0.26 + swimPulse * 0.18 : 0.2);
       } else {
         ring.visible = false;
       }
@@ -2171,10 +2516,10 @@ export class LakeSceneEngine {
       const farr = fAttr.array as Float32Array;
       for (let i = 0; i < farr.length; i += 3) {
         const idx = i / 3;
-        const cycle = (t * 1.4 + idx * 0.13) % 1;
-        const spread = 0.25 + cycle * 0.7;
+        const cycle = (t * 1.45 + idx * 0.13) % 1;
+        const spread = 0.28 + cycle * (0.48 + swimPulse * 0.32);
         farr[i] = this.playerState.x + Math.sin(idx * 2.1 + t * 3) * spread;
-        farr[i + 1] = 0.04 + Math.sin(cycle * Math.PI) * 0.16;
+        farr[i + 1] = 0.03 + Math.sin(cycle * Math.PI) * (0.07 + swimPulse * 0.06);
         farr[i + 2] = this.playerState.z + Math.cos(idx * 2.3 + t * 2.8) * spread;
       }
       fAttr.needsUpdate = true;
@@ -2302,6 +2647,33 @@ export class LakeSceneEngine {
       mb.group.rotation.x = Math.cos(t * 0.72 + mb.phase) * 0.025;
     }
 
+    // Advance pooled splash droplets (gravity arc back into lake water)
+    const sp = this.world.splashParticles;
+    const spAttr = sp.points.geometry.attributes.position as THREE.BufferAttribute;
+    const spArr = spAttr.array as Float32Array;
+    let spDirty = false;
+    for (let i = 0; i < sp.ages.length; i++) {
+      if (sp.ages[i] >= sp.maxAge) continue;
+      sp.ages[i] += dt;
+      spDirty = true;
+      if (sp.ages[i] >= sp.maxAge) {
+        spArr[i * 3 + 1] = -50;
+      } else {
+        sp.velocities[i * 3 + 1] -= 7.8 * dt;
+        spArr[i * 3] += sp.velocities[i * 3] * dt;
+        spArr[i * 3 + 1] += sp.velocities[i * 3 + 1] * dt;
+        spArr[i * 3 + 2] += sp.velocities[i * 3 + 2] * dt;
+      }
+    }
+    if (spDirty) spAttr.needsUpdate = true;
+
+    // Throttled UE5 center-reticle / proximity interact scanner (~12Hz)
+    this.interactScanTimer += dt;
+    if (this.interactScanTimer >= 0.085 && this.mode === 'playing') {
+      this.interactScanTimer = 0;
+      this.updateInteractTarget();
+    }
+
     // Throttled HUD compass + smart context telemetry (~8Hz)
     this.uiPosTimer += dt;
     if (this.uiPosTimer >= 0.12 && this.mode === 'playing') {
@@ -2366,7 +2738,7 @@ export class LakeSceneEngine {
       const targetX = this.traversalMode === 'boat' ? this.boatState.x : this.playerState.x;
       const targetY = this.traversalMode === 'boat' ? 0.0 : this.playerState.y;
       const targetZ = this.traversalMode === 'boat' ? this.boatState.z : this.playerState.z;
-      const h = this.traversalMode === 'boat' ? this.boatState.heading : this.playerState.heading;
+      const h = this.traversalMode === 'boat' ? this.boatState.heading : this.roamCamYaw;
       const sinH = Math.sin(h);
       const cosH = Math.cos(h);
 
@@ -2382,33 +2754,44 @@ export class LakeSceneEngine {
         _lookGoal.set(targetX - sinH * 14.0, 9.8, targetZ - cosH * 14.0);
       } else if (this.isSleeping && this.traversalMode === 'boat') {
         const yaw = h + 0.55 + this.orbitYaw;
-        const dist = 4.4 * this.orbitZoom;
-        const sx = targetX + sinH * 1.45;
-        const sz = targetZ + cosH * 1.45;
+        const dist = 5.4 * this.orbitZoom;
+        const sx = targetX + sinH * 1.95;
+        const sz = targetZ + cosH * 1.95;
         _camGoal.set(
           sx + Math.sin(yaw) * dist,
-          Math.max(0.95, 1.85 + Math.sin(this.orbitPitch) * dist),
+          Math.max(1.25, 2.2 + Math.sin(this.orbitPitch) * dist),
           sz + Math.cos(yaw) * dist,
         );
-        _lookGoal.set(sx, 0.96, sz);
+        _lookGoal.set(sx, 1.05, sz);
       } else if (this.cameraMode === 'firstPerson') {
         // Character-origin POV looking gently DOWN at what you are doing (arms swimming, oars rowing, pot simmering, feet wading!)
         const isBoat = this.traversalMode === 'boat';
         const isSwim = this.traversalMode === 'swim';
         const isDive = this.traversalMode === 'dive';
-        const seatShiftX = isBoat && this.partnerConnected ? -0.22 : 0.0;
-        const fwdOffset = isBoat ? 0.14 : isSwim ? 0.24 : isDive ? 0.34 : 0.08;
+        const isSeatedProp = this.seatedProp !== null;
+        const seatShiftX = isBoat && this.partnerConnected ? -BOAT_METRICS.pillowOffsetX : 0.0;
+        const fwdOffset = isBoat ? 0.22 : isSwim ? 0.42 : isDive ? 0.28 : isSeatedProp ? 0.1 : 0.08;
         const eyeX = targetX + cosH * seatShiftX - sinH * fwdOffset;
         const eyeZ = targetZ - sinH * seatShiftX - cosH * fwdOffset;
+        const strideBob =
+          this.traversalMode === 'land' && !isSeatedProp && this.playerState.speed > 0.3
+            ? Math.abs(Math.sin(t * 10.5)) * 0.032 * Math.min(1, this.playerState.speed / 4.0)
+            : 0;
+        const rowBob =
+          isBoat && (this.oarAmpLeft > 0.1 || this.oarAmpRight > 0.1)
+            ? Math.sin(this.boatState.leftOarPhase) * 0.018 * Math.max(this.oarAmpLeft, this.oarAmpRight)
+            : 0;
         const eyeY = isBoat
-          ? 1.48 + Math.sin(t * 1.35) * 0.02
+          ? 1.66 + Math.sin(t * 1.35) * 0.02 + rowBob
           : isSwim
-            ? 0.44 + Math.sin(t * 2.2) * 0.028
+            ? 0.34 + Math.sin(t * 2.4) * 0.016
             : isDive
               ? targetY + 0.32
-              : targetY + 1.08 + Math.sin(t * 1.6) * 0.018;
+              : isSeatedProp
+                ? targetY + 0.68 + Math.sin(t * 1.2) * 0.012
+                : targetY + 1.08 + Math.sin(t * 1.6) * 0.018 + strideBob;
 
-        const baseDownPitch = isSwim ? -0.52 : isDive ? -0.44 : isBoat ? -0.34 : -0.40;
+        const baseDownPitch = isSwim ? -0.52 : isDive ? -0.44 : isBoat ? -0.34 : isSeatedProp ? -0.14 : -0.4;
         const lookYaw = h + this.orbitYaw;
         const lookPitch = THREE.MathUtils.clamp(baseDownPitch + this.orbitPitch, -1.16, 0.65);
         const cosP = Math.cos(lookPitch);
@@ -2420,18 +2803,18 @@ export class LakeSceneEngine {
         );
         camAlpha = 1 - Math.exp(-15.0 * dt);
       } else {
-        let baseDist = this.traversalMode === 'boat' ? 8.4 : this.traversalMode === 'swim' ? 4.2 : 5.0;
-        let baseElev = this.traversalMode === 'swim' ? 0.46 : 0.36;
+        let baseDist = this.traversalMode === 'boat' ? 10.2 : this.traversalMode === 'swim' ? 4.2 : 5.0;
+        let baseElev = this.traversalMode === 'swim' ? 0.46 : 0.38;
         let baseYawOffset = 0;
-        let forwardLook = this.traversalMode === 'boat' ? 2.4 : 0.9;
-        let focusY = targetY + (this.traversalMode === 'boat' ? 1.15 : this.traversalMode === 'swim' ? 0.05 : 0.65);
+        let forwardLook = this.traversalMode === 'boat' ? 2.6 : 0.9;
+        let focusY = targetY + (this.traversalMode === 'boat' ? 1.38 : this.traversalMode === 'swim' ? 0.08 : 0.65);
 
         if (this.cameraMode === 'romantic') {
-          baseDist = this.traversalMode === 'boat' ? 5.2 : 3.8;
+          baseDist = this.traversalMode === 'boat' ? 6.6 : 3.8;
           baseElev = 0.28;
           baseYawOffset = 0.36;
           forwardLook = 1.0;
-          focusY = targetY + (this.traversalMode === 'swim' ? 0.08 : 0.85);
+          focusY = targetY + (this.traversalMode === 'swim' ? 0.08 : 1.05);
         } else if (this.cameraMode === 'aerial') {
           baseDist = 20.5;
           baseElev = 0.68;
@@ -2493,6 +2876,21 @@ export class LakeSceneEngine {
     }
 
     this.camera.lookAt(_camTarget);
+
+    // Subtle speed & mood-responsive FOV (45° serene -> 48° base -> 52° fast rowing/sprinting)
+    const speedMag =
+      this.traversalMode === 'boat' ? Math.abs(this.boatState.speed) : this.playerState.speed;
+    const desiredFov =
+      this.isSleeping || this.stargazeTimer > 0
+        ? 45
+        : this.seatedProp !== null
+          ? 46
+          : 48 + THREE.MathUtils.clamp(speedMag / 6.5, 0, 1) * 4.0;
+    this.targetFov = THREE.MathUtils.lerp(this.targetFov, desiredFov, Math.min(1, dt * 3.5));
+    if (Math.abs(this.camera.fov - this.targetFov) > 0.02) {
+      this.camera.fov = this.targetFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   private tick = (): void => {

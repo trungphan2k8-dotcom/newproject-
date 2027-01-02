@@ -2028,6 +2028,127 @@ export function resolveCharacterStep(
   };
 }
 
+export interface SwimPoseResult {
+  bodyYOffset: number;
+  bodyPitchX: number;
+  bodyRollZ: number;
+  headPitchX: number;
+  hipPitchX: number;
+  leftKneeX: number;
+  rightKneeX: number;
+  leftArmX: number;
+  leftArmY: number;
+  leftArmZ: number;
+  rightArmX: number;
+  rightArmY: number;
+  rightArmZ: number;
+  strokePulse: number;
+}
+
+/**
+ * Pure kinematic solver for chibi treading water & breaststroke (bơi ếch nổi ngang ngực).
+ * Rig convention: forward = -Z; arm rotation order = 'YXZ' (left ry > 0 & right ry < 0 sweep outward in front);
+ * kneePivot.rotation.x < 0 bends heels backward behind thighs (anatomically correct frog kick).
+ */
+export function evaluateBreaststrokePose(
+  mode: 'tread' | 'swim' | 'dive',
+  time: number,
+  speed = 0,
+): SwimPoseResult {
+  if (mode === 'tread') {
+    const bob = Math.sin(time * 2.1) * 0.024;
+    const scull = Math.sin(time * 2.8);
+    const paddleOut = 0.38 + (scull * 0.5 + 0.5) * 0.44;
+    const kick = Math.sin(time * 2.6);
+    return {
+      bodyYOffset: -0.37 + bob,
+      bodyPitchX: -0.2,
+      bodyRollZ: Math.sin(time * 1.35) * 0.022,
+      headPitchX: 0.2,
+      hipPitchX: -1.52,
+      leftKneeX: -0.22 - Math.max(0, kick) * 0.24,
+      rightKneeX: -0.22 - Math.max(0, -kick) * 0.24,
+      leftArmX: 0.92 + Math.cos(time * 2.8) * 0.14,
+      leftArmY: paddleOut,
+      leftArmZ: -0.18,
+      rightArmX: 0.92 + Math.cos(time * 2.8) * 0.14,
+      rightArmY: -paddleOut,
+      rightArmZ: 0.18,
+      strokePulse: 0.14 + (scull * 0.5 + 0.5) * 0.16,
+    };
+  }
+
+  const speedScale = Math.min(1.45, Math.max(0.85, speed / 4.2));
+  const cadence = (mode === 'dive' ? 3.2 : 3.6) * speedScale;
+  const u = ((time * cadence) / (Math.PI * 2)) % 1;
+  const cycle = u < 0 ? u + 1 : u;
+
+  // Smooth piecewise breaststroke phases:
+  // 0.00-0.28 glide/reach -> 0.28-0.68 wide outward sweep & heel gather -> 0.68-1.00 inward recovery & frog-kick thrust
+  const smooth = (x: number) => {
+    const c = Math.max(0, Math.min(1, x));
+    return c * c * (3 - 2 * c);
+  };
+
+  let armOut = 0.06;
+  let armPitch = 1.44;
+  let armFlare = 0.06;
+  let kneeBend = -0.04;
+  let hipBend = -1.92;
+  let chestLift = 0;
+  let strokePulse = 0.2;
+
+  if (cycle < 0.28) {
+    // Glide forward with hands skimming just under the surface and legs streamlined near waterline
+    const p = smooth(cycle / 0.28);
+    armOut = 0.06 + p * 0.04;
+    armPitch = 1.44 + Math.sin(p * Math.PI) * 0.04;
+    armFlare = 0.06;
+    kneeBend = -0.04;
+    hipBend = -1.92;
+    chestLift = 0;
+    strokePulse = 0.18 + (1 - p) * 0.28;
+  } else if (cycle < 0.68) {
+    // Wide symmetric horizontal outward sweep through the water + backward heel gather
+    const p = smooth((cycle - 0.28) / 0.4);
+    armOut = 0.1 + p * 1.06; // 0.10 -> 1.16 rad outward strictly in front hemisphere
+    armPitch = 1.44 - p * 0.56; // dips cleanly under waterline to pull water back
+    armFlare = 0.06 + p * 0.14;
+    kneeBend = -0.04 - p * 0.9; // bends heels BACK behind thighs (-0.94 rad)
+    hipBend = -1.92 + p * 0.4; // gentle thigh drop during gather (-1.52 rad)
+    chestLift = p * 0.028;
+    strokePulse = 0.35 + Math.sin(p * Math.PI) * 0.45;
+  } else {
+    // Hands tuck smoothly under chin back to glide + frog kick snaps straight back
+    const p = smooth((cycle - 0.68) / 0.32);
+    armOut = 1.16 - p * 1.1;
+    armPitch = 0.88 + p * 0.56;
+    armFlare = 0.2 - p * 0.14;
+    kneeBend = -0.94 + p * 0.9;
+    hipBend = -1.52 - p * 0.4;
+    chestLift = (1 - p) * 0.028;
+    strokePulse = 0.55 + Math.sin(p * Math.PI) * 0.45;
+  }
+
+  const isDive = mode === 'dive';
+  return {
+    bodyYOffset: isDive ? 0 : -0.32 + chestLift + Math.sin(time * 2.4) * 0.015,
+    bodyPitchX: isDive ? -0.92 : -0.82 + chestLift * 1.1,
+    bodyRollZ: Math.sin(cycle * Math.PI * 2) * 0.02,
+    headPitchX: isDive ? 0.72 : 0.76 - chestLift * 0.6,
+    hipPitchX: hipBend,
+    leftKneeX: kneeBend,
+    rightKneeX: kneeBend,
+    leftArmX: armPitch,
+    leftArmY: armOut,
+    leftArmZ: -armFlare,
+    rightArmX: armPitch,
+    rightArmY: -armOut,
+    rightArmZ: armFlare,
+    strokePulse,
+  };
+}
+
 export function clampCameraSafeY(camX: number, camZ: number, desiredY: number, minClearance: number = 0.55): number {
   const terrainFloor = islandWalkHeightAt(camX, camZ);
   const seabedFloor = lakebedHeightAt(camX, camZ);

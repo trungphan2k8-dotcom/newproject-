@@ -419,10 +419,10 @@ const LAKEBED_FRAGMENT = `
 
     // Soft boat hull shadow resting gently on the sandy lakebed
     float distBoat = length(p - uBoatPos.xz);
-    float boatShadow = 1.0 - 0.38 * exp(-distBoat * distBoat * 0.28);
+    float boatShadow = 1.0 - 0.42 * exp(-distBoat * distBoat * 0.16);
     bedCol *= boatShadow;
 
-    // Subtle chromatic caustic dispersion (vàng nắng + xanh ngọc + hồng phớt edge)
+    // Subtle chromatic caustic dispersion confined tightly to shallow water edges
     float cGold = causticPattern(p, uTime);
     float cPink = causticPattern(p + vec2(0.08, -0.06), uTime);
     float cJade = causticPattern(p - vec2(0.07, 0.05), uTime);
@@ -432,13 +432,13 @@ const LAKEBED_FRAGMENT = `
       cJade * 0.62 + cPink * 0.24
     );
 
-    float depthFade = exp(-vDepth * 0.19);
-    bedCol += causticRgb * depthFade * uCausticStrength;
+    float depthFade = exp(-vDepth * 0.72);
+    bedCol += causticRgb * depthFade * uCausticStrength * 0.55;
 
-    // Water-column turquoise/jade absorption based on deeper clear depth
-    float absorb = clamp(1.0 - exp(-vDepth * 0.18), 0.0, 0.72);
-    vec3 waterTint = mix(uShallowTint, uDeepTint, clamp(vDepth / 5.0, 0.0, 1.0));
-    bedCol = mix(bedCol, waterTint, absorb * 0.48);
+    // Heavy deep-water column absorption so the sandy seabed & pebbles stay hidden in depth
+    float absorb = clamp(1.0 - exp(-vDepth * 0.72), 0.0, 0.96);
+    vec3 waterTint = mix(uShallowTint * 0.68, uDeepTint * 0.44, clamp(vDepth / 3.8, 0.0, 1.0));
+    bedCol = mix(bedCol, waterTint, absorb * 0.94);
 
     // Distance atmospheric fog
     float camDist = length(cameraPosition - vWorldPos);
@@ -782,12 +782,16 @@ const WATER_FRAGMENT = `
       1.0
     );
 
-    // Poetic turquoise-jade + soft rose-lavender watercolor blend
-    float shallowMask = smoothstep(68.0, 7.0, length(p)) * 0.48 + (1.0 - smoothstep(0.0, 7.0, shoreDist)) * 0.65;
-    vec3 waterBase = mix(uDeepColor, uShallowColor, clamp(shallowMask, 0.0, 1.0));
+    // Rich velvety deep jade-teal lake with gentle shoreline shallows & romantic pastel sheen
+    float shallowMask = (1.0 - smoothstep(0.0, 5.2, shoreDist)) * 0.72 + smoothstep(42.0, 8.0, length(p)) * 0.22;
+    vec3 deepRich = uDeepColor * 0.62;
+    vec3 waterBase = mix(deepRich, uShallowColor * 0.86, clamp(shallowMask, 0.0, 1.0));
     float pastelRibbon = vnoise(p * 0.045 + vec2(uTime * 0.025, -uTime * 0.018));
     vec3 romanticSheen = mix(vec3(0.95, 0.74, 0.84), vec3(0.75, 0.69, 0.92), pastelRibbon);
-    waterBase = mix(waterBase, romanticSheen, 0.17 * (1.0 - uStarVisibility * 0.55));
+    waterBase = mix(waterBase, romanticSheen, 0.14 * (1.0 - uStarVisibility * 0.55));
+    // Subtle dark abyssal depth variation so the lake reads deep & dimensional from any angle
+    float depthVariation = vnoise(p * 0.095 + vec2(-uTime * 0.012, uTime * 0.014));
+    waterBase *= mix(0.84, 1.06, depthVariation);
 
     // Subsurface turquoise-gold & rose-pink backlit crest scatter
     vec3 sunDir = normalize(uSunDir);
@@ -837,8 +841,8 @@ const WATER_FRAGMENT = `
     float shoreFoam = (1.0 - smoothstep(-0.2, 1.35, shoreDist)) * smoothstep(0.4, 0.82, shoreLap + foamNoise * 0.28);
     col = mix(col, vec3(0.95, 0.93, 0.91), shoreFoam * 0.28);
 
-    // Subtle whisper-thin foam ring around hull
-    float hullFoam = smoothstep(2.2, 1.48, distBoat) * smoothstep(0.86, 1.38, distBoat);
+    // Subtle whisper-thin foam ring hugging enlarged boat hull
+    float hullFoam = smoothstep(3.1, 2.05, distBoat) * smoothstep(1.25, 1.92, distBoat);
     col = mix(col, vec3(0.96, 0.94, 0.91), hullFoam * clamp(uBoatSpeed * 0.14 + 0.03, 0.03, 0.18));
 
     if (uBobberPulse > 0.02) {
@@ -864,10 +868,10 @@ const WATER_FRAGMENT = `
     float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
     col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
-    // Crystal-clear transparency when looking down into deep lakebed, silky reflective mirror toward horizon
-    float specAlpha = clamp((specBroad + specTight) * 0.55 + shoreFoam * 0.25, 0.0, 0.55);
-    float baseAlpha = mix(0.15, 0.84, fresnel);
-    float alpha = clamp(max(baseAlpha, fogFactor * 0.94) + specAlpha * 0.35, 0.15, 0.96);
+    // Rich deep-lake opacity so the heavily absorbed seabed stays hidden while shallow koi silhouettes softly show
+    float specAlpha = clamp((specBroad + specTight) * 0.45 + shoreFoam * 0.22, 0.0, 0.45);
+    float baseAlpha = mix(0.77, 0.97, fresnel);
+    float alpha = clamp(max(baseAlpha, fogFactor * 0.96) + specAlpha * 0.14, 0.77, 0.99);
 
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>

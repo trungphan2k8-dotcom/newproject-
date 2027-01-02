@@ -75,6 +75,7 @@ import {
   type CameraMode,
   type EngineCallbacks,
   type FishingVisualState,
+  type InteractTargetInfo,
 } from './three/LakeSceneEngine';
 
 type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
@@ -228,6 +229,8 @@ export default function App() {
   const [toastText, setToastText] = useState<string | null>(null);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [telepathySession, setTelepathySession] = useState<TelepathySession | null>(null);
+  const [interactTarget, setInteractTarget] = useState<InteractTargetInfo | null>(null);
+  const [seatedProp, setSeatedProp] = useState<'bench' | 'swing' | null>(null);
   const questionIdxRef = useRef(0);
   const victoryPendingRef = useRef(false);
   const victoryShownRef = useRef(false);
@@ -1131,6 +1134,12 @@ export default function App() {
     onFpsUpdate: (fps) => {
       setLiveFps(fps);
     },
+    onInteractTargetChange: (target) => {
+      setInteractTarget(target);
+    },
+    onSeatedPropChange: (kind) => {
+      setSeatedProp(kind);
+    },
     onReelKey: () => {
       handleReelIn();
     },
@@ -1161,16 +1170,17 @@ export default function App() {
       } else if (action === 'npc' && spotId) {
         handleTalkNpc(spotId);
       } else if (action === 'sit_bench') {
+        engineRef.current?.enterWorldSeat('bench', spotId);
         engineRef.current?.playReactionChime(1);
         setHarmonyScore((s) => s + 15);
         setStamina((st) => Math.min(STAMINA_MAX, st + 10));
-        showToast('Ngồi ghế gỗ ngắm mặt hồ yên bình cùng nhau (+15 Hòa điệu, +10 Thể lực)');
+        showToast('Đang ngồi ghế gỗ ngắm hồ yên bình · [WASD] đứng dậy (+15 Hòa điệu, +10 Thể lực)');
       } else if (action === 'swing') {
-        engineRef.current?.triggerSwingBoost(spotId);
+        engineRef.current?.enterWorldSeat('swing', spotId);
         engineRef.current?.playReactionChime(3);
         setHarmonyScore((s) => s + 25);
         setStamina((st) => Math.min(STAMINA_MAX, st + 4));
-        showToast('Đu xích đu ven vịnh đón làn gió mát (+25 Hòa điệu)');
+        showToast('Đang đu xích đu ven vịnh đón gió · [WASD] đứng dậy (+25 Hòa điệu)');
       } else if (action === 'gather_item') {
         const key = spotId ?? 'default';
         if (gatheredSpotIdsRef.current.has(key)) return;
@@ -1710,6 +1720,9 @@ export default function App() {
           onSmartContextAction={handleSmartContextAction}
           onTraversalAction={handleTraversalAction}
           onCycleSeason={handleCycleSeason}
+          interactTarget={interactTarget}
+          seatedProp={seatedProp}
+          onTriggerInteractTarget={() => engineRef.current?.triggerCurrentInteractTarget()}
         />
       )}
 

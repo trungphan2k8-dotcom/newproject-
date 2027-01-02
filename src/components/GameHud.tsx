@@ -20,7 +20,7 @@ import {
   type CheckInSpot,
   type GateDefinition,
 } from '../game/rules';
-import type { CameraMode, FishingVisualState } from '../three/LakeSceneEngine';
+import type { CameraMode, FishingVisualState, InteractTargetInfo } from '../three/LakeSceneEngine';
 import type { HubTab } from './GameModals';
 
 interface FloatingReaction {
@@ -93,6 +93,9 @@ interface GameHudProps {
   onSmartContextAction: () => void;
   onTraversalAction: (target: 'board' | 'disembark' | 'swim' | 'dive' | 'surface' | 'toggle') => void;
   onCycleSeason: () => void;
+  interactTarget: InteractTargetInfo | null;
+  seatedProp: 'bench' | 'swing' | null;
+  onTriggerInteractTarget: () => void;
 }
 
 const CAMERA_LABEL: Record<CameraMode, string> = {
@@ -276,9 +279,10 @@ function VirtualJoystick({
   const [knob, setKnob] = useState({ x: 0, y: 0, active: false });
 
   const sizePx = settings.sizePx;
-  const maxRadius = Math.max(28, Math.round(sizePx * 0.34));
-  const knobPx = Math.max(34, Math.round(sizePx * 0.37));
-  const guidePx = Math.round(sizePx * 0.62);
+  const maxRadius = Math.max(32, Math.round(sizePx * 0.4));
+  const knobPx = Math.max(34, Math.round(sizePx * 0.36));
+  const guidePx = Math.round(sizePx * 0.72);
+  const activeAngleDeg = (Math.atan2(knob.y, knob.x) * 180) / Math.PI + 90;
 
   const updateFromClient = (clientX: number, clientY: number) => {
     const el = padRef.current;
@@ -353,12 +357,30 @@ function VirtualJoystick({
         opacity: settings.opacity,
         backgroundColor: 'rgba(13, 17, 25, 0.74)',
       }}
-      aria-label="Cần điều khiển cảm ứng"
+      aria-label="Cần điều khiển cảm ứng 360 độ"
     >
+      {/* 8 subtle compass guide dots showing true 360-degree omnidirectional range */}
+      {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
+        <span
+          key={deg}
+          className="absolute w-1 h-1 rounded-full bg-[#e9c47b]/35 pointer-events-none"
+          style={{
+            transform: `rotate(${deg}deg) translateY(-${Math.round(sizePx * 0.43)}px)`,
+          }}
+        />
+      ))}
       <div
         className="rounded-full border border-dashed border-[#e9c47b]/25 pointer-events-none"
         style={{ width: `${guidePx}px`, height: `${guidePx}px` }}
       />
+      {knob.active && Math.hypot(knob.x, knob.y) > 4 && (
+        <span
+          className="absolute w-2.5 h-2.5 rounded-full bg-[#e9c47b] shadow-md pointer-events-none"
+          style={{
+            transform: `rotate(${activeAngleDeg}deg) translateY(-${Math.round(sizePx * 0.44)}px)`,
+          }}
+        />
+      )}
       <div
         className={`rounded-full border transition-colors pointer-events-none flex items-center justify-center ${
           knob.active
@@ -448,6 +470,9 @@ export function GameHud({
   onSmartContextAction,
   onTraversalAction,
   onCycleSeason,
+  interactTarget,
+  seatedProp,
+  onTriggerInteractTarget,
 }: GameHudProps) {
   const nearbyVisited = nearbyCheckIn ? visitedCheckIns.includes(nearbyCheckIn.id) : false;
   const [touchBoost, setTouchBoost] = useState(false);
@@ -863,7 +888,58 @@ export function GameHud({
             <span className="text-[#c7beab]">{slalomProgress.elapsedSec.toFixed(1)}s</span>
           </div>
         )}
+        {seatedProp && (
+          <div
+            data-testid="seated-prop-banner"
+            className="px-4 py-1.5 rounded-lg border border-[#e9c47b]/40 text-xs text-[#f6f0e4] shadow-md"
+            style={{ backgroundColor: 'rgba(13, 17, 25, 0.86)' }}
+          >
+            {seatedProp === 'swing' ? 'Đang đu xích đu · [WASD] để đứng dậy' : 'Đang ngồi ghế gỗ · [WASD] để đứng dậy'}
+          </div>
+        )}
       </div>
+
+      {/* Subtle UE5 center reticle dot (first-person POV only; highlights amber on interactive targets) */}
+      {cameraMode === 'firstPerson' && !isSleeping && (
+        <div
+          aria-hidden="true"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center"
+        >
+          <div
+            className={`rounded-full transition-all duration-150 border ${
+              interactTarget
+                ? 'w-3.5 h-3.5 border-[#e9c47b] bg-[#e9c47b]/30'
+                : 'w-1.5 h-1.5 border-white/40 bg-white/55'
+            }`}
+          />
+        </div>
+      )}
+
+      {/* UE5-style clickable bottom-center interaction prompt */}
+      {interactTarget && !seatedProp && (
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 pointer-events-auto ${
+            mobileMode ? 'bottom-36' : 'bottom-28'
+          }`}
+        >
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="ue-interact-prompt"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTriggerInteractTarget();
+            }}
+            className="px-3.5 py-2 rounded-lg border border-[#e9c47b]/65 text-xs font-semibold text-[#f6f0e4] hover:border-[#f5b8c6] hover:text-[#e9c47b] transition-colors flex items-center gap-2 shadow-lg cursor-pointer whitespace-nowrap"
+            style={{ backgroundColor: 'rgba(13, 17, 25, 0.9)' }}
+          >
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded border border-[#e9c47b]/60 text-[10px] font-bold text-[#e9c47b]">
+              {interactTarget.keyHint}
+            </span>
+            <span>{interactTarget.label}</span>
+          </button>
+        </div>
+      )}
 
       {/* Quiet bottom-right free-look camera hint */}
       {orbitActive && !mobileMode && (

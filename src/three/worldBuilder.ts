@@ -21,19 +21,22 @@ import {
 import type { WorldMaterials } from './materials';
 import { lakebedHeightAt } from './waterAndSky';
 
+export const BOAT_SCALE = 1.42;
+
 export const BOAT_METRICS = {
-  deckFloorY: 0.06,
-  foredeckTopY: 0.64,
-  seatCushionTopY: 0.385,
-  seatZ: 0.24,
-  teaTableTopY: 0.34,
-  galleyTableTopY: 0.38,
-  berthCenterZ: 1.23,
-  berthPlatformTopY: 0.34,
-  berthMattressTopY: 0.43,
-  berthQuiltTopY: 0.472,
-  berthPillowTopY: 0.515,
-  berthPillowZ: 1.68,
+  deckFloorY: 0.06 * BOAT_SCALE,
+  foredeckTopY: 0.64 * BOAT_SCALE,
+  seatCushionTopY: 0.385 * BOAT_SCALE,
+  seatZ: 0.24 * BOAT_SCALE,
+  teaTableTopY: 0.34 * BOAT_SCALE,
+  galleyTableTopY: 0.38 * BOAT_SCALE,
+  berthCenterZ: 1.23 * BOAT_SCALE,
+  berthPlatformTopY: 0.34 * BOAT_SCALE,
+  berthMattressTopY: 0.43 * BOAT_SCALE,
+  berthQuiltTopY: 0.472 * BOAT_SCALE,
+  berthPillowTopY: 0.515 * BOAT_SCALE,
+  berthPillowZ: 1.68 * BOAT_SCALE,
+  pillowOffsetX: 0.22 * BOAT_SCALE,
 };
 
 export interface FishingRig {
@@ -286,9 +289,17 @@ export interface WorldHandles {
   godRayMaterials: THREE.MeshBasicMaterial[];
   windmillSails: THREE.Group | null;
   checkInBeacons: Array<{ spot: CheckInSpot; ring: THREE.Mesh; baseY: number }>;
-  swings: Array<{ pivot: THREE.Group; spotId: string; phase: number; boostTimer: number }>;
+  swings: Array<{ pivot: THREE.Group; seat: THREE.Mesh; spotId: string; phase: number; boostTimer: number }>;
+  benches: Array<{ group: THREE.Group; seatY: number; spotId: string }>;
   collectibles: Array<{ group: THREE.Group; spotId: string; baseY: number; phase: number; collected: boolean }>;
   shoreBoats: Array<{ group: THREE.Group; phase: number }>;
+  splashParticles: {
+    points: THREE.Points;
+    velocities: Float32Array;
+    ages: Float32Array;
+    maxAge: number;
+    cursor: number;
+  };
   swayFoliage: SwayCanopy[];
   dispose: () => void;
 }
@@ -545,19 +556,24 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   const hullTilt = new THREE.Group();
   root.add(hullTilt);
 
+  // Enlarge boat hull & furniture proportionally while keeping chibi characters at natural 1:1 scale
+  const hullScale = new THREE.Group();
+  hullScale.scale.setScalar(BOAT_SCALE);
+  hullTilt.add(hullScale);
+
   const hullGeo = buildCurvedHullGeometry();
   const hullMat = mats.cedarWood.clone();
   hullMat.side = THREE.DoubleSide;
   const hull = new THREE.Mesh(hullGeo, hullMat);
   hull.castShadow = true;
   hull.receiveShadow = true;
-  hullTilt.add(hull);
+  hullScale.add(hull);
 
   for (let p = -3; p <= 3; p++) {
     const plank = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, 2.8), mats.cedarDark);
     plank.position.set(p * 0.145, 0.04, 0.14);
     plank.receiveShadow = true;
-    hullTilt.add(plank);
+    hullScale.add(plank);
   }
 
   for (let i = -3; i <= 3; i++) {
@@ -566,7 +582,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     rib.position.set(0, 0.41, i * 0.54);
     rib.rotation.z = Math.PI;
     rib.scale.set(1, 0.62, 1);
-    hullTilt.add(rib);
+    hullScale.add(rib);
   }
 
   for (const side of [-1, 1]) {
@@ -580,11 +596,11 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     ]);
     const rail = new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.054, 8, false), mats.cedarDark);
     rail.castShadow = true;
-    hullTilt.add(rail);
+    hullScale.add(rail);
 
     const brassInlay = new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.017, 6, false), mats.brass);
     brassInlay.position.set(side * 0.046, -0.012, 0);
-    hullTilt.add(brassInlay);
+    hullScale.add(brassInlay);
 
     // Lower hull waterline brass accent strip
     const waterTrim = new THREE.CatmullRomCurve3([
@@ -594,7 +610,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
       new THREE.Vector3(side * 0.82, 0.23, 1.32),
       new THREE.Vector3(0, 0.38, 2.34),
     ]);
-    hullTilt.add(new THREE.Mesh(new THREE.TubeGeometry(waterTrim, 22, 0.012, 5, false), mats.brass));
+    hullScale.add(new THREE.Mesh(new THREE.TubeGeometry(waterTrim, 22, 0.012, 5, false), mats.brass));
   }
 
   // Solid raised bow foredeck & curved solid stern quarter-deck + transom cap (zero hollow rear gap!)
@@ -602,34 +618,34 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   foredeck.position.set(0, 0.6, -1.78);
   foredeck.rotation.y = Math.PI;
   foredeck.receiveShadow = true;
-  hullTilt.add(foredeck);
+  hullScale.add(foredeck);
 
   const sternDeck = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.44, 0.12, 16), mats.cedarDark);
   sternDeck.scale.set(1.02, 1, 0.68);
   sternDeck.position.set(0, 0.56, 2.04);
   sternDeck.receiveShadow = true;
-  hullTilt.add(sternDeck);
+  hullScale.add(sternDeck);
 
   const sternTransom = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.54, 0.08), mats.cedarWood);
   sternTransom.position.set(0, 0.36, 2.38);
   sternTransom.rotation.x = 0.2;
   sternTransom.castShadow = true;
-  hullTilt.add(sternTransom);
+  hullScale.add(sternTransom);
 
   const sternBrassRail = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.022, 6, 16, Math.PI), mats.brass);
   sternBrassRail.position.set(0, 0.76, 2.38);
   sternBrassRail.rotation.x = 0.25;
-  hullTilt.add(sternBrassRail);
+  hullScale.add(sternBrassRail);
 
   // Sculpted lotus/brass prow finial
   const prowBand = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.42, 10), mats.brass);
   prowBand.position.set(0, 0.94, -2.52);
   prowBand.rotation.x = -0.34;
-  hullTilt.add(prowBand);
+  hullScale.add(prowBand);
 
   const prowFinial = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 10), mats.brass);
   prowFinial.position.set(0, 1.13, -2.6);
-  hullTilt.add(prowFinial);
+  hullScale.add(prowFinial);
 
   // Shared grounded leg helper so every table, bench, and bed frame rests flush on floorboards (y = 0.06)
   const addGroundedLeg = (parent: THREE.Object3D, x: number, z: number, topY: number, bottomY = 0.06, radius = 0.022) => {
@@ -645,7 +661,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   // ========================================================================
   const hookFlange = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.088, 0.032, 10), mats.brass);
   hookFlange.position.set(0, 0.656, -1.94);
-  hullTilt.add(hookFlange);
+  hullScale.add(hookFlange);
 
   const hookCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.65, -1.94),
@@ -655,7 +671,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   ]);
   const hookPole = new THREE.Mesh(new THREE.TubeGeometry(hookCurve, 18, 0.018, 8, false), mats.wroughtIron);
   hookPole.castShadow = true;
-  hullTilt.add(hookPole);
+  hullScale.add(hookPole);
 
   const ropeCoil = new THREE.Group();
   ropeCoil.position.set(0.24, 0.642, -1.58);
@@ -665,18 +681,18 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     loop.position.y = 0.016 + r * 0.012;
     ropeCoil.add(loop);
   }
-  hullTilt.add(ropeCoil);
+  hullScale.add(ropeCoil);
 
   for (const side of [-1, 1]) {
     const cleat = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.052, 0.14), mats.brass);
     cleat.position.set(side * 0.42, 0.665, -1.72);
-    hullTilt.add(cleat);
+    hullScale.add(cleat);
   }
 
   // Soft warm amber bow lantern (tuned so wood/water never blow out white)
   const bowLanternSwing = new THREE.Group();
   bowLanternSwing.position.set(0, 1.22, -2.78);
-  hullTilt.add(bowLanternSwing);
+  hullScale.add(bowLanternSwing);
 
   const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.15, 6), mats.brass);
   chain.position.y = -0.075;
@@ -719,7 +735,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   lanternBase.position.y = -0.45;
   bowLanternSwing.add(lanternBase);
 
-  const bowLight = new THREE.PointLight(0xf0a858, 2.4, 14, 1.7);
+  const bowLight = new THREE.PointLight(0xf0a858, 2.8, 18, 1.7);
   bowLight.position.set(0, -0.34, 0);
   bowLanternSwing.add(bowLight);
 
@@ -733,7 +749,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
       blending: THREE.AdditiveBlending,
     }),
   );
-  bowGlowSprite.scale.set(1.05, 1.05, 1);
+  bowGlowSprite.scale.set(1.15, 1.15, 1);
   bowGlowSprite.position.set(0, -0.34, 0);
   bowLanternSwing.add(bowGlowSprite);
 
@@ -744,53 +760,53 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   rowBench.position.set(0, 0.30, 0.24);
   rowBench.castShadow = true;
   rowBench.receiveShadow = true;
-  hullTilt.add(rowBench);
-  addGroundedLeg(hullTilt, -0.58, 0.14, 0.275, 0.06, 0.025);
-  addGroundedLeg(hullTilt, 0.58, 0.14, 0.275, 0.06, 0.025);
-  addGroundedLeg(hullTilt, -0.58, 0.34, 0.275, 0.06, 0.025);
-  addGroundedLeg(hullTilt, 0.58, 0.34, 0.275, 0.06, 0.025);
+  hullScale.add(rowBench);
+  addGroundedLeg(hullScale, -0.58, 0.14, 0.275, 0.06, 0.025);
+  addGroundedLeg(hullScale, 0.58, 0.14, 0.275, 0.06, 0.025);
+  addGroundedLeg(hullScale, -0.58, 0.34, 0.275, 0.06, 0.025);
+  addGroundedLeg(hullScale, 0.58, 0.34, 0.275, 0.06, 0.025);
 
   const rowCushionMat = new THREE.MeshStandardMaterial({ color: '#e6d8c3', roughness: 0.92 });
   const rowCushion = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.06, 0.36), rowCushionMat);
   rowCushion.position.set(0, 0.355, 0.24);
   rowCushion.receiveShadow = true;
-  hullTilt.add(rowCushion);
+  hullScale.add(rowCushion);
 
   // Decorative side throw pillows tucked outside the seated characters' zone (±0.54)
   const pillow1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.14, 6, 10), mats.coatBurgundy);
   pillow1.rotation.z = Math.PI / 2;
   pillow1.rotation.y = 0.28;
   pillow1.position.set(-0.56, 0.425, 0.30);
-  hullTilt.add(pillow1);
+  hullScale.add(pillow1);
 
   const pillow2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.14, 6, 10), mats.coatCamel);
   pillow2.rotation.z = Math.PI / 2;
   pillow2.rotation.y = -0.32;
   pillow2.position.set(0.56, 0.425, 0.30);
-  hullTilt.add(pillow2);
+  hullScale.add(pillow2);
 
   // Forward starboard sightseeing bench (paired beside the port galley corner)
   const sideBench = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.048, 0.38), mats.cedarWood);
   sideBench.position.set(0.32, 0.30, -0.82);
   sideBench.castShadow = true;
   sideBench.receiveShadow = true;
-  hullTilt.add(sideBench);
-  addGroundedLeg(hullTilt, 0.10, -0.68, 0.276, 0.06, 0.022);
-  addGroundedLeg(hullTilt, 0.54, -0.68, 0.276, 0.06, 0.022);
-  addGroundedLeg(hullTilt, 0.10, -0.96, 0.276, 0.06, 0.022);
-  addGroundedLeg(hullTilt, 0.54, -0.96, 0.276, 0.06, 0.022);
+  hullScale.add(sideBench);
+  addGroundedLeg(hullScale, 0.10, -0.68, 0.276, 0.06, 0.022);
+  addGroundedLeg(hullScale, 0.54, -0.68, 0.276, 0.06, 0.022);
+  addGroundedLeg(hullScale, 0.10, -0.96, 0.276, 0.06, 0.022);
+  addGroundedLeg(hullScale, 0.54, -0.96, 0.276, 0.06, 0.022);
 
   const sideBenchCushion = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.056, 0.34), rowCushionMat);
   sideBenchCushion.position.set(0.32, 0.354, -0.82);
   sideBenchCushion.receiveShadow = true;
-  hullTilt.add(sideBenchCushion);
+  hullScale.add(sideBenchCushion);
 
   const blanket = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.22, 6, 10), mats.coatBurgundy);
   blanket.rotation.y = Math.PI / 2;
   blanket.rotation.z = Math.PI / 2;
   blanket.scale.set(0.82, 1, 1.1);
   blanket.position.set(0.44, 0.425, -0.86);
-  hullTilt.add(blanket);
+  hullScale.add(blanket);
 
   // Low Cedar Tea Table planted flush on deck floorboards (surface top = 0.34)
   const teaTable = new THREE.Group();
@@ -804,12 +820,12 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   addGroundedLeg(teaTable, 0.23, -0.13, 0.304, 0.06, 0.02);
   addGroundedLeg(teaTable, -0.23, 0.13, 0.304, 0.06, 0.02);
   addGroundedLeg(teaTable, 0.23, 0.13, 0.304, 0.06, 0.02);
-  hullTilt.add(teaTable);
+  hullScale.add(teaTable);
 
   // Lotus porcelain vase seated flat on forward starboard corner coaster (y = 0.382)
   const vaseCoaster = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.078, 0.014, 12), mats.cedarDark);
   vaseCoaster.position.set(0.18, 0.388, -0.74);
-  hullTilt.add(vaseCoaster);
+  hullScale.add(vaseCoaster);
 
   const vaseProfile = [
     new THREE.Vector2(0.0, 0.0),
@@ -821,7 +837,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   ];
   const vase = new THREE.Mesh(new THREE.LatheGeometry(vaseProfile, 12), mats.fabricCream);
   vase.position.set(0.18, 0.395, -0.74);
-  hullTilt.add(vase);
+  hullScale.add(vase);
 
   for (let p = 0; p < 5; p++) {
     const pa = (p / 5) * Math.PI * 2;
@@ -830,7 +846,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     petal.position.set(0.18 + Math.cos(pa) * 0.026, 0.60, -0.74 + Math.sin(pa) * 0.026);
     petal.rotation.y = -pa;
     petal.rotation.x = 0.45;
-    hullTilt.add(petal);
+    hullScale.add(petal);
   }
 
   const makeOar = (side: -1 | 1): THREE.Group => {
@@ -875,8 +891,8 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
 
   const leftOarPivot = makeOar(-1);
   const rightOarPivot = makeOar(1);
-  hullTilt.add(leftOarPivot);
-  hullTilt.add(rightOarPivot);
+  hullScale.add(leftOarPivot);
+  hullScale.add(rightOarPivot);
 
   const partnerOneRig = createChibiPersonRig(
     mats,
@@ -884,8 +900,8 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     -0.04,
   );
   const partnerOne = partnerOneRig.group;
-  // Torso bottom rests flush on midship cushion top (0.385)
-  partnerOne.position.set(-0.24, 0.385, 0.24);
+  // Torso bottom rests flush on enlarged midship cushion top (BOAT_METRICS.seatCushionTopY)
+  partnerOne.position.set(-BOAT_METRICS.pillowOffsetX, BOAT_METRICS.seatCushionTopY, BOAT_METRICS.seatZ);
   hullTilt.add(partnerOne);
 
   const partnerTwoVisibleGroup = new THREE.Group();
@@ -895,7 +911,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     0.04,
   );
   const partnerTwo = partnerTwoRig.group;
-  partnerTwo.position.set(0.24, 0.385, 0.24);
+  partnerTwo.position.set(BOAT_METRICS.pillowOffsetX, BOAT_METRICS.seatCushionTopY, BOAT_METRICS.seatZ);
   partnerTwoVisibleGroup.add(partnerTwo);
   partnerTwoVisibleGroup.visible = false;
   hullTilt.add(partnerTwoVisibleGroup);
@@ -904,7 +920,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   const rodHolder = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.044, 0.18, 10), mats.brass);
   rodHolder.position.set(0.95, 0.56, -0.10);
   rodHolder.rotation.set(0.32, 0, -0.22);
-  hullTilt.add(rodHolder);
+  hullScale.add(rodHolder);
 
   // 3D Bamboo Fishing Rig (pivots cleanly out of the brass gunwale socket!)
   const fishingGroup = new THREE.Group();
@@ -932,7 +948,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   rodPivot.add(reel);
 
   fishingGroup.add(rodPivot);
-  hullTilt.add(fishingGroup);
+  hullScale.add(fishingGroup);
 
   const rodTipLocal = new THREE.Vector3(0.82, 1.0, -2.35);
 
@@ -1021,7 +1037,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   const bottleCork = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.02, 8), mats.cedarWood);
   bottleCork.position.set(0.14, 0.112, -0.06);
   teaSet.add(bottleCork);
-  hullTilt.add(teaSet);
+  hullScale.add(teaSet);
 
   // ========================================================================
   // ZONE 3: GALLEY COOKING CORNER (4-legged table, iron-footed brazier, grounded pot+lid, spice bottles & wall-mounted knife rack!)
@@ -1146,7 +1162,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   );
   knifeBlade.position.set(0.046, -0.125, 0.004);
   knifeRack.add(knifeBlade);
-  hullTilt.add(knifeRack);
+  hullScale.add(knifeRack);
 
   const steamPuffs: THREE.Sprite[] = [];
   for (let i = 0; i < 5; i++) {
@@ -1164,7 +1180,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     cookingGroup.add(sp);
     steamPuffs.push(sp);
   }
-  hullTilt.add(cookingGroup);
+  hullScale.add(cookingGroup);
 
   const cookingRig: CookingRig = {
     group: cookingGroup,
@@ -1317,7 +1333,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   berthGlowSprite.position.set(0, 0.76, 0.48);
   berthGroup.add(berthGlowSprite);
 
-  hullTilt.add(berthGroup);
+  hullScale.add(berthGroup);
 
   const sleepingBerth: SleepingBerthRig = {
     group: berthGroup,
@@ -1329,9 +1345,9 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   // Starboard wall shelf & grounded wooden cradle holding the Pipa/Lute (zero floating instrument!)
   const luteShelf = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.028, 0.42), mats.cedarDark);
   luteShelf.position.set(0.68, 0.38, -0.24);
-  hullTilt.add(luteShelf);
-  addGroundedLeg(hullTilt, 0.64, -0.38, 0.366, 0.08, 0.016);
-  addGroundedLeg(hullTilt, 0.64, -0.10, 0.366, 0.08, 0.016);
+  hullScale.add(luteShelf);
+  addGroundedLeg(hullScale, 0.64, -0.38, 0.366, 0.08, 0.016);
+  addGroundedLeg(hullScale, 0.64, -0.10, 0.366, 0.08, 0.016);
 
   const musicGroup = new THREE.Group();
   musicGroup.position.set(0.66, 0.44, -0.24);
@@ -1357,7 +1373,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   musicGlow.scale.set(0.75, 0.75, 1);
   musicGlow.position.set(0, 0.14, 0);
   musicGroup.add(musicGlow);
-  hullTilt.add(musicGroup);
+  hullScale.add(musicGroup);
   const musicRig: MusicRig = { group: musicGroup, glowSprite: musicGlow };
 
   // Interactive Bow Brass Wishing Chime Bell bolted solidly to foredeck (y = 0.64)
@@ -1383,7 +1399,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   bellClapper.position.y = -0.205;
   bellPivot.add(bellClapper);
   bellRigGroup.add(bellPivot);
-  hullTilt.add(bellRigGroup);
+  hullScale.add(bellRigGroup);
   const wishingBell: WishingBellRig = { group: bellRigGroup, bellPivot };
 
   // Tag clickable props on the boat
@@ -1412,7 +1428,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     waterPetalItems.push({
       mesh,
       angle: (i / 36) * Math.PI * 2,
-      radius: 1.85 + (i % 5) * 0.55,
+      radius: 2.65 + (i % 5) * 0.62,
       speed: 0.28 + (i % 4) * 0.08,
       yOffset: (i % 3) * 0.015,
     });
@@ -1458,7 +1474,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     blending: THREE.AdditiveBlending,
   });
   const heartBurst = new THREE.Points(hbGeo, hbMat);
-  hullTilt.add(heartBurst);
+  hullScale.add(heartBurst);
 
   const wakeMat = new THREE.MeshBasicMaterial({
     map: mats.wakeRingTex,
@@ -1468,7 +1484,7 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   });
   const wakeRings: BoatRig['wakeRings'] = [];
   for (let i = 0; i < 8; i++) {
-    const ringGeo = new THREE.PlaneGeometry(3.4, 3.4);
+    const ringGeo = new THREE.PlaneGeometry(4.8, 4.8);
     ringGeo.rotateX(-Math.PI / 2);
     const mesh = new THREE.Mesh(ringGeo, wakeMat.clone());
     mesh.position.set(0, 0.03, 14);
@@ -1951,29 +1967,98 @@ function buildToriiShrineLandmark(
   torii.add(light);
   lanternLights.push(light);
 
-  // Shrine pavilion hall perched majestically on the northern island behind the Torii gate
+  // Multi-tiered Shrine Sanctuary Hall perched majestically on the northern island behind the Torii gate
   const hall = new THREE.Group();
-  hall.position.set(0, 11.5, -34);
-  const hallBase = new THREE.Mesh(new THREE.BoxGeometry(12, 2.2, 9), mats.stoneBridge);
+  hall.position.set(0, 11.2, -34);
+
+  // Tiered granite foundation plinth + 5 approach steps facing the lake
+  const hallSubBase = new THREE.Mesh(new THREE.BoxGeometry(14.2, 1.3, 11.0), mats.stoneBridge);
+  hallSubBase.position.y = -0.3;
+  hall.add(hallSubBase);
+  const hallBase = new THREE.Mesh(new THREE.BoxGeometry(12.8, 1.5, 9.6), mats.stoneBridge);
+  hallBase.position.y = 0.85;
   hall.add(hallBase);
-  const hallWalls = new THREE.Mesh(new THREE.BoxGeometry(9.6, 5.2, 6.8), mats.vermilionLacquer);
-  hallWalls.position.y = 3.6;
+  for (let s = 0; s < 5; s++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.34, 0.72), mats.stoneBridge);
+    step.position.set(0, 0.12 + s * 0.32, 6.4 - s * 0.56);
+    hall.add(step);
+  }
+
+  // Wrap-around cedar veranda deck & perimeter timber columns
+  const veranda = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.24, 9.0), mats.cedarDark);
+  veranda.position.y = 1.72;
+  hall.add(veranda);
+  const hallWalls = new THREE.Mesh(new THREE.BoxGeometry(9.4, 4.8, 6.4), mats.vermilionLacquer);
+  hallWalls.position.y = 4.1;
   hall.add(hallWalls);
-  const hallRoof = new THREE.Mesh(new THREE.ConeGeometry(9.2, 4.4, 4), mats.roofTile);
-  hallRoof.position.y = 8.1;
+
+  for (const px of [-5.2, -2.6, 2.6, 5.2]) {
+    for (const pz of [-3.9, 3.9]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 4.9, 10), mats.vermilionLacquer);
+      col.position.set(px, 4.25, pz);
+      hall.add(col);
+      const colBase = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.28, 8), mats.stoneBridge);
+      colBase.position.set(px, 1.88, pz);
+      hall.add(colBase);
+    }
+  }
+
+  // Warm recessed Shoji sliding screen doors with dark cedar lattice framing
+  const shojiBack = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 3.1), mats.lanternPaper);
+  shojiBack.position.set(0, 3.55, 3.24);
+  hall.add(shojiBack);
+  for (const mx of [-2.1, -0.7, 0.7, 2.1]) {
+    const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.11, 3.25, 0.12), mats.cedarDark);
+    mullion.position.set(mx, 3.55, 3.29);
+    hall.add(mullion);
+  }
+  for (const my of [2.5, 3.5, 4.5]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(4.35, 0.1, 0.12), mats.cedarDark);
+    rail.position.set(0, my, 3.29);
+    hall.add(rail);
+  }
+
+  // Double-tiered tiled roof + brass roof ridge ornaments + front offering box & brass bell
+  const lowerEaves = new THREE.Mesh(new THREE.ConeGeometry(9.6, 2.4, 4), mats.roofTile);
+  lowerEaves.position.y = 7.45;
+  lowerEaves.rotation.y = Math.PI / 4;
+  lowerEaves.scale.set(1.32, 0.85, 1.02);
+  hall.add(lowerEaves);
+  const hallRoof = new THREE.Mesh(new THREE.ConeGeometry(7.8, 3.8, 4), mats.roofTile);
+  hallRoof.position.y = 9.45;
   hallRoof.rotation.y = Math.PI / 4;
-  hallRoof.scale.set(1.25, 1.0, 0.92);
+  hallRoof.scale.set(1.24, 1.0, 0.92);
   hall.add(hallRoof);
-  const hallWindow = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 2.2), mats.lanternPaper);
-  hallWindow.position.set(0, 3.3, 3.45);
-  hall.add(hallWindow);
+  const ridgeCap = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.48, 0.56), mats.brass);
+  ridgeCap.position.y = 11.35;
+  hall.add(ridgeCap);
+
+  const offeringBox = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.75, 0.88), mats.cedarDark);
+  offeringBox.position.set(0, 2.2, 4.15);
+  hall.add(offeringBox);
+  const templeBell = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), mats.brass);
+  templeBell.position.set(0, 5.15, 3.9);
+  hall.add(templeBell);
+
+  // Flanking stone Tōrō lanterns at shrine entrance
+  for (const sx of [-4.2, 4.2]) {
+    const lPed = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.52, 1.4, 6), mats.stoneBridge);
+    lPed.position.set(sx, 1.85, 5.1);
+    hall.add(lPed);
+    const lBox = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.46, 6), mats.lanternPaper);
+    lBox.position.set(sx, 2.75, 5.1);
+    hall.add(lBox);
+    const lRoof = new THREE.Mesh(new THREE.ConeGeometry(0.66, 0.42, 6), mats.stoneBridge);
+    lRoof.position.set(sx, 3.16, 5.1);
+    hall.add(lRoof);
+  }
   torii.add(hall);
 
   scene.add(torii);
 }
 
 /**
- * NEW: Antique Stone Lighthouse with rotating volumetric sunset beam (Eastern Cape)
+ * Antique Stone Lighthouse with terraced plinth, mullioned glass lantern cage, & rotating sunset beam
  */
 function buildLighthouseLandmark(
   mats: WorldMaterials,
@@ -1984,27 +2069,63 @@ function buildLighthouseLandmark(
   const lh = new THREE.Group();
   lh.position.set(126, 12.2, 24);
 
+  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 6.4, 1.8, 12), mats.stoneBridge);
+  plinth.position.y = -1.3;
+  lh.add(plinth);
   const base = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 5.2, 3.5, 12), mats.stoneBridge);
   lh.add(base);
+
+  // Stone entry staircase & arched maritime doorway facing the lake
+  for (let s = 0; s < 4; s++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.42, 0.8), mats.stoneBridge);
+    step.position.set(-4.6 - s * 0.65, -0.6 - s * 0.42, 0);
+    lh.add(step);
+  }
+  const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.6, 1.6), mats.cedarDark);
+  doorFrame.position.set(-3.7, 1.2, 0);
+  lh.add(doorFrame);
+  const doorGlow = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.8), mats.lanternPaper);
+  doorGlow.rotation.y = -Math.PI / 2;
+  doorGlow.position.set(-3.95, 1.25, 0);
+  lh.add(doorGlow);
 
   const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.6, 22, 16), mats.lighthousePlaster);
   tower.position.y = 12.2;
   lh.add(tower);
 
-  // Decorative vermilion maritime stripe band
+  // Decorative vermilion maritime stripe band + recessed window slit
   const band = new THREE.Mesh(new THREE.CylinderGeometry(2.74, 2.98, 4.0, 16), mats.vermilionLacquer);
   band.position.y = 15.8;
   lh.add(band);
+  const midWindow = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.4, 0.9), mats.lanternPaper);
+  midWindow.position.set(-2.95, 11.4, 0);
+  lh.add(midWindow);
 
-  // Iron gallery railing deck
-  const balcony = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 2.8, 0.9, 14), mats.wroughtIron);
+  // Iron gallery railing deck + perimeter balustrade stanchions & top rail ring
+  const balcony = new THREE.Mesh(new THREE.CylinderGeometry(3.45, 2.8, 0.9, 14), mats.wroughtIron);
   balcony.position.y = 23.4;
   lh.add(balcony);
+  for (let p = 0; p < 10; p++) {
+    const a = (p / 10) * Math.PI * 2;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.05, 6), mats.wroughtIron);
+    post.position.set(Math.cos(a) * 3.25, 24.35, Math.sin(a) * 3.25);
+    lh.add(post);
+  }
+  const railRing = new THREE.Mesh(new THREE.TorusGeometry(3.25, 0.055, 6, 24), mats.wroughtIron);
+  railRing.rotation.x = Math.PI / 2;
+  railRing.position.y = 24.85;
+  lh.add(railRing);
 
-  // Glass lantern housing
+  // Glass lantern housing with dark iron frame mullions
   const lanternRoom = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.0, 3.2, 12), mats.lanternPaper);
   lanternRoom.position.y = 25.4;
   lh.add(lanternRoom);
+  for (let m = 0; m < 8; m++) {
+    const a = (m / 8) * Math.PI * 2;
+    const mullion = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.3, 6), mats.wroughtIron);
+    mullion.position.set(Math.cos(a) * 2.06, 25.4, Math.sin(a) * 2.06);
+    lh.add(mullion);
+  }
 
   const dome = new THREE.Mesh(new THREE.SphereGeometry(2.15, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52), mats.roofTile);
   dome.position.y = 27.0;
@@ -2059,7 +2180,7 @@ function buildLighthouseLandmark(
 }
 
 /**
- * NEW: Cascading Waterfall Ribbon & Billowing Mist Spray (Southern Crescent Lagoon)
+ * Multi-layered Cascading Waterfall with stepped cliff ledges, curved foam ribbons, splash ring & mist spray
  */
 function buildWaterfallLandmark(mats: WorldMaterials, scene: THREE.Scene): {
   points: THREE.Points;
@@ -2069,17 +2190,65 @@ function buildWaterfallLandmark(mats: WorldMaterials, scene: THREE.Scene): {
   wf.position.set(52, 0, 114);
   wf.rotation.y = -0.65;
 
+  // Flanking mossy cliff ledges framing the gorge
+  const rockOffsets: Array<[number, number, number, number]> = [
+    [-4.8, 3.2, -1.2, 2.2],
+    [4.8, 3.6, -1.0, 2.4],
+    [-4.1, 10.5, -2.4, 2.6],
+    [4.2, 11.2, -2.2, 2.5],
+    [-3.2, 18.0, -3.4, 2.2],
+    [3.3, 18.2, -3.3, 2.2],
+  ];
+  for (const [rx, ry, rz, rad] of rockOffsets) {
+    const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(rad, 1), mats.stoneBridge);
+    boulder.scale.set(1.1, 1.35, 0.9);
+    boulder.position.set(rx, ry, rz);
+    wf.add(boulder);
+  }
+
+  // Stepped dark slate backplate behind cascade
+  const gorgeWall = new THREE.Mesh(new THREE.BoxGeometry(8.2, 23.0, 2.8), mats.stoneBridge);
+  gorgeWall.position.set(0, 11.0, -2.4);
+  gorgeWall.rotation.x = 0.2;
+  wf.add(gorgeWall);
+
+  // Curved dual-layer cascading water & inner foam ribbons
   const ribbonMat = new THREE.MeshBasicMaterial({
-    color: 0xdcebf4,
+    color: 0xd4eaf7,
     transparent: true,
     opacity: 0.56,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  const ribbon = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 24), ribbonMat);
-  ribbon.position.set(0, 11.2, 0);
-  ribbon.rotation.x = 0.2;
+  const foamVeilMat = new THREE.MeshBasicMaterial({
+    color: 0xf4fbff,
+    transparent: true,
+    opacity: 0.36,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const ribbon = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.6, 4.1, 23.6, 12, 1, true, -0.82, 1.64),
+    ribbonMat,
+  );
+  ribbon.position.set(0, 11.2, -2.6);
+  ribbon.rotation.x = 0.18;
   wf.add(ribbon);
+
+  const innerRibbon = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.3, 2.7, 23.4, 10, 1, true, -0.7, 1.4),
+    foamVeilMat,
+  );
+  innerRibbon.position.set(0.15, 11.2, -1.6);
+  innerRibbon.rotation.x = 0.19;
+  wf.add(innerRibbon);
+
+  // Frothy white-foam splash pool ring where the waterfall meets the lagoon
+  const splashPool = new THREE.Mesh(new THREE.TorusGeometry(4.4, 0.65, 8, 22), foamVeilMat);
+  splashPool.rotation.x = Math.PI / 2;
+  splashPool.scale.set(1.25, 0.9, 0.35);
+  splashPool.position.set(0, 0.08, 1.8);
+  wf.add(splashPool);
 
   const count = 56;
   const positions = new Float32Array(count * 3);
@@ -3157,7 +3326,7 @@ function buildLeapingKoi(scene: THREE.Scene): {
     (p) => new THREE.MeshStandardMaterial({ color: p.fin, roughness: 0.38, side: THREE.DoubleSide }),
   );
 
-  // 18 gentle leaping fish spots across starting bay, docks, arch bridge & scenic coves
+  // 42 gentle leaping koi distributed evenly across the entire lake (bay, bridge & all quadrants)
   const spots: Array<[number, number, number, number, number]> = [
     [6.5, -5.5, 0.2, 7.4, 0.4],
     [-11.5, -10.0, 2.1, 8.2, -0.8],
@@ -3165,19 +3334,20 @@ function buildLeapingKoi(scene: THREE.Scene): {
     [-6.2, 8.2, 1.3, 8.6, 2.2],
     [8.8, -17.5, 3.2, 9.0, -1.6],
     [-16.0, -19.5, 5.1, 8.4, 0.7],
-    [-25.0, 28.0, 0.8, 7.6, -0.4],
-    [30.0, 16.0, 2.7, 8.1, 1.8],
-    [-74.0, -30.0, 1.9, 7.9, -1.1],
-    [-86.0, -22.0, 4.6, 8.5, 0.5],
-    [-4.0, -112.0, 2.9, 8.3, 2.4],
-    [16.0, -56.0, 5.5, 7.7, -0.6],
-    [92.0, 22.0, 3.8, 8.2, 1.3],
-    [42.0, 46.0, 0.5, 8.0, -2.0],
-    [-48.0, 88.0, 4.2, 7.5, 0.9],
-    [-14.0, 128.0, 2.3, 8.8, -1.4],
-    [22.0, 138.0, 5.9, 8.1, 2.1],
-    [-128.0, 42.0, 1.1, 8.4, 0.2],
   ];
+  const goldenAngle = 2.399963229728653;
+  let leapAttempt = 0;
+  while (spots.length < 42 && leapAttempt < 260) {
+    leapAttempt++;
+    const f = leapAttempt / 46;
+    const r = 18 + Math.sqrt(Math.min(1, f)) * 165;
+    const a = leapAttempt * goldenAngle + 0.5;
+    const lx = Math.cos(a) * r;
+    const lz = Math.sin(a) * r;
+    const blocked = ISLAND_COLLIDERS.some((c) => Math.hypot(lx - c.x, lz - c.z) < c.radius + 4.0);
+    if (blocked) continue;
+    spots.push([lx, lz, (leapAttempt * 1.73) % 6.28, 6.8 + (leapAttempt % 5) * 0.65, a + Math.PI * 0.5]);
+  }
 
   spots.forEach(([bx, bz, phase, cycle, heading], i) => {
     const pal = i % palettes.length;
@@ -3336,8 +3506,10 @@ function buildSwimmingFish(scene: THREE.Scene): {
     (p) =>
       new THREE.MeshStandardMaterial({
         color: p.body,
-        roughness: 0.3,
-        metalness: 0.14,
+        emissive: p.body,
+        emissiveIntensity: 0.24,
+        roughness: 0.28,
+        metalness: 0.16,
       }),
   );
   const finMats = palettes.map(
@@ -3349,37 +3521,40 @@ function buildSwimmingFish(scene: THREE.Scene): {
       }),
   );
 
+  // Even golden-angle scattering across the entire 440m lake + friendly bay school around the starting dock
   const hubs: Array<[number, number, number]> = [
     [0, 11, 7.5],
-    [-4.5, 6.0, 5.5],
-    [5.5, 7.0, 6.0],
+    [-5.5, 6.0, 5.5],
+    [6.5, 7.0, 6.0],
     [0, -24, 8.0],
     [-12, 4, 5.5],
     [15, -2, 6.0],
-    [-16, -11, 5.0],
-    [17, 10, 5.0],
-    [-24, 34, 7.0],
-    [32, 20, 6.5],
-    [-75, -34, 9.0],
-    [0, -116, 8.5],
-    [94, 18, 8.0],
-    [-22, 108, 8.5],
-    [42, 48, 7.5],
-    [-8, 134, 7.0],
-    [-108, 18, 9.0],
-    [114, 52, 9.5],
-    [68, -70, 8.5],
-    [-70, 74, 8.5],
-    [126, -34, 8.0],
-    [-118, -68, 9.0],
+    [-16, -11, 5.5],
+    [17, 10, 5.5],
+    [0, 24, 7.0],
+    [-8, 19, 6.0],
+    [9, 18, 6.0],
   ];
+  const fishGolden = 2.399963229728653;
+  const fishTotal = 160;
+  let scatterIdx = 0;
+  while (hubs.length < 72 && scatterIdx < 420) {
+    scatterIdx++;
+    const u = scatterIdx / 80;
+    const rad = 16 + Math.sqrt(Math.min(1, u)) * 176;
+    const ang = scatterIdx * fishGolden;
+    const sx = Math.cos(ang) * rad;
+    const sz = Math.sin(ang) * rad;
+    const blocked = ISLAND_COLLIDERS.some((c) => Math.hypot(sx - c.x, sz - c.z) < c.radius + 3.2);
+    if (blocked) continue;
+    hubs.push([sx, sz, 5.5 + (scatterIdx % 5) * 1.4]);
+  }
 
-  const fishCount = 64;
-  for (let i = 0; i < fishCount; i++) {
+  for (let i = 0; i < fishTotal; i++) {
     const [hx, hz, hRad] = hubs[i % hubs.length];
     const palIdx = i % palettes.length;
     const g = new THREE.Group();
-    const scale = 0.82 + (i % 5) * 0.16;
+    const scale = 0.88 + (i % 5) * 0.16;
     g.scale.setScalar(scale);
 
     const body = new THREE.Mesh(bodyGeo, bodyMats[palIdx]);
@@ -3406,19 +3581,22 @@ function buildSwimmingFish(scene: THREE.Scene): {
     tailPivot.add(tail);
     g.add(tailPivot);
 
+    // Keep fish near the upper surface layer so vibrant silhouettes glint gently beneath deep opaque water
     const bedY = lakebedHeightAt(hx, hz);
-    const depth = Math.max(bedY + 0.35, -0.48 - (i % 6) * 0.28);
+    const depth = Math.max(bedY + 0.35, -0.14 - (i % 5) * 0.055);
+    const jAng = i * fishGolden;
+    const jDist = ((i % 4) + 1) * 1.15;
 
     scene.add(g);
     fish.push({
       group: g,
       tailPivot,
-      centerX: hx + ((i % 3) - 1) * 1.4,
-      centerZ: hz + (((i * 2) % 3) - 1) * 1.4,
+      centerX: hx + Math.cos(jAng) * jDist,
+      centerZ: hz + Math.sin(jAng) * jDist,
       depth,
-      radiusX: hRad * (0.45 + (i % 4) * 0.14),
-      radiusZ: hRad * (0.4 + ((i + 2) % 4) * 0.15),
-      speed: 0.26 + (i % 5) * 0.06,
+      radiusX: hRad * (0.48 + (i % 4) * 0.15),
+      radiusZ: hRad * (0.44 + ((i + 2) % 4) * 0.15),
+      speed: 0.24 + (i % 5) * 0.06,
       phase: i * 1.37,
       figureEight: i % 3 === 0,
     });
@@ -3830,7 +4008,9 @@ function buildShootingStars(scene: THREE.Scene): ShootingStarVisual[] {
 }
 
 /**
- * Build all 10 romantic Check-In landmarks scattered around the 440m archipelago lake.
+ * Build all 50 romantic Check-In landmarks scattered around the 440m archipelago lake.
+ * Pools PointLights strategically (13 regional lights instead of 50), shares materials/geometries,
+ * grounds every water-borne pier/deck with seabed pilings, and registers animated swings & GPU disposables.
  */
 function buildCheckInLandmarks(
   mats: WorldMaterials,
@@ -3840,22 +4020,135 @@ function buildCheckInLandmarks(
 ): {
   windmillSails: THREE.Group | null;
   checkInBeacons: Array<{ spot: CheckInSpot; ring: THREE.Mesh; baseY: number }>;
+  extraSwings: Array<{ pivot: THREE.Group; seat: THREE.Mesh; spotId: string; phase: number; boostTimer: number }>;
+  extraInteractives: THREE.Object3D[];
+  disposableGeos: THREE.BufferGeometry[];
+  disposableMats: THREE.Material[];
 } {
   let windmillSails: THREE.Group | null = null;
   const checkInBeacons: Array<{ spot: CheckInSpot; ring: THREE.Mesh; baseY: number }> = [];
+  const extraSwings: Array<{ pivot: THREE.Group; seat: THREE.Mesh; spotId: string; phase: number; boostTimer: number }> = [];
+  const extraInteractives: THREE.Object3D[] = [];
+  const disposableGeos: THREE.BufferGeometry[] = [];
+  const disposableMats: THREE.Material[] = [];
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposableGeos.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposableMats.push(m);
+    return m;
+  };
+
+  // Shared geometries across all 50 landmarks to minimize VRAM and draw-state churn
+  const sharedBeaconGeo = trackGeo(new THREE.TorusGeometry(0.85, 0.065, 8, 24));
+  const sharedBulbGeo = trackGeo(new THREE.SphereGeometry(0.18, 8, 8));
+  const sharedPilingGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 1.0, 6));
+  const sharedCushionGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.34, 0.09, 10));
+  const sharedCupGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.05, 0.1, 8));
+  const sharedPostGeo = trackGeo(new THREE.CylinderGeometry(0.065, 0.08, 1.25, 6));
+  const sharedLockGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.2, 0.14));
+  const sharedLanternBoxGeo = trackGeo(new THREE.CylinderGeometry(0.19, 0.19, 0.34, 6));
+  const sharedLanternCapGeo = trackGeo(new THREE.ConeGeometry(0.34, 0.22, 6));
+  const sharedLanternPedGeo = trackGeo(new THREE.CylinderGeometry(0.18, 0.26, 0.9, 6));
+  const sharedHarpStringGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.012, 1.0, 4));
+  const sharedSwanBodyGeo = trackGeo(new THREE.SphereGeometry(0.32, 10, 8));
+  const sharedSwanNeckGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.085, 0.56, 7));
+
+  // Shared materials across landmarks
+  const wisteriaMat = trackMat(new THREE.MeshStandardMaterial({ color: '#b48fd9', roughness: 0.75 }));
+  const bambooMat = trackMat(new THREE.MeshStandardMaterial({ color: '#5c8459', roughness: 0.7 }));
+  const marbleMat = trackMat(new THREE.MeshStandardMaterial({ color: '#ebe6dc', roughness: 0.42, metalness: 0.05 }));
+  const shrineMat = trackMat(new THREE.MeshStandardMaterial({ color: '#c8504b', roughness: 0.55 }));
+  const redRibbonMat = trackMat(new THREE.MeshStandardMaterial({ color: '#d44c54', roughness: 0.65 }));
+  const foliageMat = trackMat(new THREE.MeshStandardMaterial({ color: '#f3c1b0', roughness: 0.75 }));
+  const crystalMatA = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#f5b2cc',
+      emissive: '#d6789c',
+      emissiveIntensity: 0.42,
+      roughness: 0.18,
+      metalness: 0.25,
+    }),
+  );
+  const crystalMatB = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#8ce3da',
+      emissive: '#45ada3',
+      emissiveIntensity: 0.38,
+      roughness: 0.18,
+      metalness: 0.25,
+    }),
+  );
+  const crystalMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#9ee8df',
+      emissive: '#58c4b8',
+      emissiveIntensity: 0.55,
+      roughness: 0.16,
+      metalness: 0.25,
+    }),
+  );
+  const moonMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#fff1b8',
+      emissive: '#ffd278',
+      emissiveIntensity: 0.65,
+      roughness: 0.35,
+    }),
+  );
+  const waterPoolMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#63cfc7',
+      emissive: '#287a7a',
+      emissiveIntensity: 0.22,
+      roughness: 0.12,
+      metalness: 0.18,
+      transparent: true,
+      opacity: 0.88,
+    }),
+  );
+  const cushionRoseMat = trackMat(new THREE.MeshStandardMaterial({ color: '#c47482', roughness: 0.82 }));
+  const cushionJadeMat = trackMat(new THREE.MeshStandardMaterial({ color: '#5b8a7a', roughness: 0.82 }));
+  const rainbowColors = ['#f58e8e', '#f7cb88', '#8ad6a6', '#8ab8f5', '#c39cf2'];
+  const rainbowMats = rainbowColors.map((col) =>
+    trackMat(new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.44 })),
+  );
+
+  // Cache glow SpriteMaterial by hex color so we only create a handful of SpriteMaterials
+  const glowMatCache = new Map<number, THREE.SpriteMaterial>();
+  const getGlowMat = (color: number): THREE.SpriteMaterial => {
+    const existing = glowMatCache.get(color);
+    if (existing) return existing;
+    const mat = trackMat(
+      new THREE.SpriteMaterial({
+        map: mats.softGlowTex,
+        color,
+        transparent: true,
+        opacity: 0.68,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    glowMatCache.set(color, mat);
+    return mat;
+  };
 
   const addBeacon = (spot: CheckInSpot, parent: THREE.Group, y = 4.6) => {
-    const ringMat = new THREE.MeshStandardMaterial({
-      color: '#f5b8c6',
-      emissive: '#f08ea8',
-      emissiveIntensity: 0.95,
-      roughness: 0.3,
-      metalness: 0.1,
-      transparent: true,
-      opacity: 0.85,
-      side: THREE.DoubleSide,
-    });
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.065, 8, 24), ringMat);
+    const ringMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#f5b8c6',
+        emissive: '#f08ea8',
+        emissiveIntensity: 0.95,
+        roughness: 0.3,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      }),
+    );
+    const ring = new THREE.Mesh(sharedBeaconGeo, ringMat);
     ring.position.set(0, y, 0);
     ring.userData.interact = 'checkin';
     ring.userData.spotId = spot.id;
@@ -3864,346 +4157,545 @@ function buildCheckInLandmarks(
   };
 
   const addGlowLamp = (parent: THREE.Group, x: number, y: number, z: number, color = 0xffc77e, scale = 1.6) => {
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), mats.lanternGlass);
+    const bulb = new THREE.Mesh(sharedBulbGeo, mats.lanternGlass);
     bulb.position.set(x, y, z);
     parent.add(bulb);
-    const sp = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: mats.softGlowTex,
-        color,
-        transparent: true,
-        opacity: 0.7,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      }),
-    );
+    const sp = new THREE.Sprite(getGlowMat(color));
     sp.scale.set(scale, scale, 1);
     sp.position.set(x, y, z);
     parent.add(sp);
     lanternGlowSprites.push(sp);
   };
 
-  const wisteriaMat = new THREE.MeshStandardMaterial({ color: '#b48fd9', roughness: 0.75 });
-  const bambooMat = new THREE.MeshStandardMaterial({ color: '#5c8459', roughness: 0.7 });
-  const marbleMat = new THREE.MeshStandardMaterial({ color: '#ebe6dc', roughness: 0.45, metalness: 0.04 });
+  // Place cedar pilings beneath water-borne piers/decks down into the real seabed so nothing ever floats
+  const addSeabedPilings = (
+    parent: THREE.Group,
+    spotX: number,
+    spotZ: number,
+    coords: Array<[number, number]>,
+    deckY: number,
+    mat: THREE.Material = mats.cedarDark,
+  ) => {
+    for (const [lx, lz] of coords) {
+      const wx = spotX + lx;
+      const wz = spotZ + lz;
+      const groundY = islandWalkHeightAt(wx, wz);
+      const bottomY = groundY >= 0.05 ? groundY - 0.18 : lakebedHeightAt(wx, wz) - 0.35;
+      const height = Math.max(0.7, deckY - bottomY);
+      const pile = new THREE.Mesh(sharedPilingGeo, mat);
+      pile.scale.set(1, height, 1);
+      pile.position.set(lx, bottomY + height * 0.5, lz);
+      parent.add(pile);
+    }
+  };
 
-  for (const spot of CHECKIN_SPOTS) {
+  const addStoneToro = (parent: THREE.Group, x: number, y: number, z: number, color = 0xffd088) => {
+    const ped = new THREE.Mesh(sharedLanternPedGeo, mats.stoneBridge);
+    ped.position.set(x, y + 0.45, z);
+    const box = new THREE.Mesh(sharedLanternBoxGeo, mats.lanternPaper);
+    box.position.set(x, y + 1.07, z);
+    const cap = new THREE.Mesh(sharedLanternCapGeo, mats.stoneBridge);
+    cap.position.set(x, y + 1.35, z);
+    parent.add(ped, box, cap);
+    const sp = new THREE.Sprite(getGlowMat(color));
+    sp.scale.set(1.3, 1.3, 1);
+    sp.position.set(x, y + 1.07, z);
+    parent.add(sp);
+    lanternGlowSprites.push(sp);
+  };
+
+  const addTeaTrayProps = (parent: THREE.Group, x: number, y: number, z: number) => {
+    const tray = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.68, 0.04, 0.48)), mats.cedarDark);
+    tray.position.set(x, y + 0.02, z);
+    const pot = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.11, 8, 8)), marbleMat);
+    pot.scale.set(1, 0.82, 1);
+    pot.position.set(x - 0.12, y + 0.12, z);
+    const cupA = new THREE.Mesh(sharedCupGeo, marbleMat);
+    cupA.position.set(x + 0.14, y + 0.09, z - 0.09);
+    const cupB = new THREE.Mesh(sharedCupGeo, marbleMat);
+    cupB.position.set(x + 0.14, y + 0.09, z + 0.1);
+    parent.add(tray, pot, cupA, cupB);
+  };
+
+  const addHarpStrings = (parent: THREE.Group, centerX: number, baseY: number, z: number, height: number, count: number) => {
+    for (let i = 0; i < count; i++) {
+      const frac = i / Math.max(1, count - 1) - 0.5;
+      const sh = height * (0.68 + (1 - Math.abs(frac)) * 0.28);
+      const str = new THREE.Mesh(sharedHarpStringGeo, mats.brass);
+      str.scale.set(1, sh, 1);
+      str.position.set(centerX + frac * 0.65, baseY + sh * 0.5, z);
+      parent.add(str);
+    }
+  };
+
+  CHECKIN_SPOTS.forEach((spot, idx) => {
     const g = new THREE.Group();
     g.position.set(spot.x, 0, spot.z);
 
     if (spot.kind === 'willow_arch') {
-      const arch = new THREE.Mesh(new THREE.TorusGeometry(3.8, 0.24, 8, 22, Math.PI), mats.cedarDark);
+      const arch = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(3.8, 0.24, 8, 22, Math.PI)), mats.cedarDark);
       arch.position.y = 0.2;
       g.add(arch);
+      const innerArch = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(3.45, 0.1, 6, 20, Math.PI)), mats.cedarWood);
+      innerArch.position.y = 0.2;
+      g.add(innerArch);
+      addSeabedPilings(g, spot.x, spot.z, [[-3.8, 0], [3.8, 0]], 0.35);
       [-3.8, 3.8].forEach((px) => addGlowLamp(g, px, 1.8, 0, 0xffd088, 1.8));
       addGlowLamp(g, 0, 4.0, 0, 0xffdf99, 2.0);
       addBeacon(spot, g, 5.2);
     } else if (spot.kind === 'lotus_altar') {
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.8, 0.7, 8), mats.stoneBridge);
-      base.position.y = 0.25;
-      g.add(base);
+      const subBase = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.9, 5.4, 0.55, 8)), mats.stoneBridge);
+      subBase.position.y = 0.05;
+      const base = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.0, 4.6, 0.55, 8)), mats.stoneBridge);
+      base.position.y = 0.42;
+      const pool = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(2.6, 2.6, 0.1, 16)), waterPoolMat);
+      pool.position.y = 0.69;
+      g.add(subBase, base, pool);
+      addSeabedPilings(g, spot.x, spot.z, [[-3.6, -2.1], [3.6, -2.1], [-3.6, 2.1], [3.6, 2.1]], 0.25, mats.stoneBridge);
+      const petalGeo = trackGeo(new THREE.SphereGeometry(0.62, 8, 6));
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
-        const p = new THREE.Mesh(new THREE.SphereGeometry(0.65, 8, 6), mats.lotusPetal);
+        const p = new THREE.Mesh(petalGeo, mats.lotusPetal);
         p.scale.set(0.8, 1.35, 0.5);
-        p.position.set(Math.cos(a) * 2.1, 0.95, Math.sin(a) * 2.1);
+        p.position.set(Math.cos(a) * 2.15, 1.05, Math.sin(a) * 2.15);
         p.rotation.y = -a;
-        p.rotation.x = 0.4;
+        p.rotation.x = 0.42;
         g.add(p);
       }
-      addGlowLamp(g, 0, 1.8, 0, 0xffb8cc, 2.8);
-      addBeacon(spot, g, 4.4);
+      addGlowLamp(g, 0, 1.75, 0, 0xffb8cc, 2.8);
+      addBeacon(spot, g, 4.6);
     } else if (spot.kind === 'bell_island') {
-      const deck = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.1, 0.55, 8), mats.cedarWood);
-      deck.position.y = 0.22;
+      const deck = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.8, 4.1, 0.52, 8)), mats.cedarWood);
+      deck.position.y = 0.28;
       g.add(deck);
+      addSeabedPilings(
+        g,
+        spot.x,
+        spot.z,
+        [
+          [-2.8, -2.8], [2.8, -2.8], [-2.8, 2.8], [2.8, 2.8],
+          [0, -3.5], [0, 3.5],
+        ],
+        0.22,
+      );
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 3.8, 8), mats.cedarDark);
-        col.position.set(Math.cos(a) * 2.2, 2.1, Math.sin(a) * 2.2);
-        g.add(col);
+        const cx = Math.cos(a) * 2.25;
+        const cz = Math.sin(a) * 2.25;
+        const col = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.14, 0.16, 3.85, 8)), mats.cedarDark);
+        col.position.set(cx, 2.2, cz);
+        const plinth = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.28, 0.22, 8)), mats.stoneBridge);
+        plinth.position.set(cx, 0.62, cz);
+        g.add(col, plinth);
       }
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(3.6, 1.7, 4), mats.roofTile);
+      const railRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(3.35, 0.06, 6, 8)), mats.cedarDark);
+      railRing.rotation.x = Math.PI / 2;
+      railRing.rotation.z = Math.PI / 8;
+      railRing.position.y = 1.15;
+      g.add(railRing);
+      const roof = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(3.8, 1.8, 4)), mats.roofTile);
       roof.rotation.y = Math.PI / 4;
-      roof.position.y = 4.65;
-      g.add(roof);
-      const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.52, 0.95, 10), mats.brass);
-      bell.position.y = 2.6;
-      g.add(bell);
+      roof.position.y = 4.75;
+      const finial = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.22, 8, 8)), mats.brass);
+      finial.position.y = 5.65;
+      const beam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.4, 0.2, 0.2)), mats.cedarDark);
+      beam.position.y = 3.55;
+      const bell = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.56, 0.98, 12)), mats.brass);
+      bell.position.y = 2.65;
+      g.add(roof, finial, beam, bell);
+      addStoneToro(g, -2.5, 0.52, 2.5, 0xffd28d);
+      addStoneToro(g, 2.5, 0.52, 2.5, 0xffd28d);
       addGlowLamp(g, 0, 1.9, 2.0, 0xffd28d, 1.9);
-      addBeacon(spot, g, 6.4);
+      addBeacon(spot, g, 6.6);
     } else if (spot.kind === 'wisteria_tunnel') {
-      for (let z = -3.6; z <= 3.6; z += 2.4) {
-        const arch = new THREE.Mesh(new THREE.TorusGeometry(3.4, 0.18, 6, 18, Math.PI), mats.cedarDark);
+      const vineGeo = trackGeo(new THREE.ConeGeometry(0.22, 1.95, 6));
+      for (let z = -3.8; z <= 3.8; z += 1.9) {
+        const arch = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(3.4, 0.18, 6, 18, Math.PI)), mats.cedarDark);
         arch.position.set(0, 0.2, z);
         g.add(arch);
-        for (let k = -2.2; k <= 2.2; k += 0.9) {
-          const vine = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.8 + Math.abs(k) * 0.2, 6), wisteriaMat);
+        for (let k = -2.2; k <= 2.2; k += 0.88) {
+          const vine = new THREE.Mesh(vineGeo, wisteriaMat);
           vine.rotation.x = Math.PI;
+          vine.scale.set(1, 0.85 + Math.abs(Math.sin(k + z)) * 0.45, 1);
           vine.position.set(k, 2.75 - Math.abs(k) * 0.16, z);
           g.add(vine);
         }
       }
-      addGlowLamp(g, 0, 3.2, 0, 0xd9b3ff, 2.4);
+      addSeabedPilings(g, spot.x, spot.z, [[-3.4, -3.8], [3.4, -3.8], [-3.4, 3.8], [3.4, 3.8]], 0.35);
+      addGlowLamp(g, 0, 3.2, -1.9, 0xd9b3ff, 2.0);
+      addGlowLamp(g, 0, 3.2, 1.9, 0xd9b3ff, 2.0);
       addBeacon(spot, g, 5.1);
     } else if (spot.kind === 'bamboo_teahouse') {
-      const platform = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.5, 5.2), mats.cedarWood);
-      platform.position.y = 0.65;
+      // Upgraded timber & shoji teahouse pavilion grounded on seabed pilings (replaces flat yellow cube!)
+      const platform = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.6, 0.42, 5.8)), mats.cedarWood);
+      platform.position.y = 0.58;
       g.add(platform);
-      const house = new THREE.Mesh(
-        new THREE.BoxGeometry(3.8, 2.4, 3.2),
-        new THREE.MeshBasicMaterial({ color: '#ffd99d' }),
+      const verandaTrim = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.8, 0.14, 6.0)), mats.cedarDark);
+      verandaTrim.position.y = 0.34;
+      g.add(verandaTrim);
+      addSeabedPilings(
+        g,
+        spot.x,
+        spot.z,
+        [[-2.8, -2.4], [2.8, -2.4], [-2.8, 2.4], [2.8, 2.4], [0, -2.4], [0, 2.4]],
+        0.34,
       );
-      house.position.y = 2.1;
-      g.add(house);
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(3.8, 1.5, 4), mats.roofTile);
-      roof.rotation.y = Math.PI / 4;
-      roof.position.y = 3.95;
-      g.add(roof);
-      for (let i = 0; i < 6; i++) {
-        const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 5.6 + (i % 2) * 1.4, 6), bambooMat);
-        stalk.position.set(-2.6 + i * 0.4, 2.8, -2.0 + (i % 2) * 0.6);
+      // Four corner timber columns + dark cedar base sill
+      for (const sx of [-1.85, 1.85]) {
+        for (const sz of [-1.55, 1.55]) {
+          const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.12, 2.65, 8)), mats.cedarDark);
+          post.position.set(sx, 2.1, sz);
+          g.add(post);
+        }
+      }
+      // Warm backlit shoji screen back & side walls with crisp cedar lattice mullions
+      const backShoji = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.6, 2.25, 0.12)), mats.lanternPaper);
+      backShoji.position.set(0, 1.95, -1.55);
+      g.add(backShoji);
+      for (const sx of [-1.85, 1.85]) {
+        const sideWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.12, 2.25, 3.0)), mats.lanternPaper);
+        sideWall.position.set(sx, 1.95, 0);
+        g.add(sideWall);
+      }
+      for (let mx = -1.2; mx <= 1.2; mx += 0.6) {
+        const m = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 2.3, 0.16)), mats.cedarDark);
+        m.position.set(mx, 1.95, -1.55);
+        g.add(m);
+      }
+      for (const my of [1.4, 2.1, 2.8]) {
+        const hBar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.75, 0.08, 0.16)), mats.cedarDark);
+        hBar.position.set(0, my, -1.55);
+        g.add(hBar);
+      }
+      // Low cedar tea table, ceramic tea set & twin woven floor cushions
+      const table = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.5, 0.28, 0.95)), mats.cedarDark);
+      table.position.set(0, 0.93, 0.2);
+      g.add(table);
+      addTeaTrayProps(g, 0, 1.07, 0.2);
+      const cushL = new THREE.Mesh(sharedCushionGeo, cushionRoseMat);
+      cushL.position.set(-0.98, 0.84, 0.2);
+      const cushR = new THREE.Mesh(sharedCushionGeo, cushionJadeMat);
+      cushR.position.set(0.98, 0.84, 0.2);
+      g.add(cushL, cushR);
+      // Flared hipped roof & bamboo grove framing the rear terrace
+      const lowerEaves = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(4.3, 1.05, 4)), mats.roofTile);
+      lowerEaves.rotation.y = Math.PI / 4;
+      lowerEaves.scale.set(1.2, 0.78, 1.0);
+      lowerEaves.position.y = 3.72;
+      const topRoof = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(3.2, 1.2, 4)), mats.roofTile);
+      topRoof.rotation.y = Math.PI / 4;
+      topRoof.position.y = 4.45;
+      g.add(lowerEaves, topRoof);
+      for (let i = 0; i < 7; i++) {
+        const stalk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.1, 5.4 + (i % 3) * 1.1, 6)), bambooMat);
+        stalk.position.set(-2.75 + i * 0.34, 2.7, -2.3 + (i % 2) * 0.45);
         g.add(stalk);
       }
-      addGlowLamp(g, 1.9, 2.2, 2.1, 0xffc878, 2.2);
-      addBeacon(spot, g, 5.8);
+      addGlowLamp(g, 0, 2.85, 0.3, 0xffd088, 2.1);
+      addStoneToro(g, 2.65, 0.79, 2.25, 0xffc878);
+      addBeacon(spot, g, 6.2);
     } else if (spot.kind === 'star_pier') {
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.32, 9.6), mats.cedarWood);
-      deck.position.y = 0.42;
+      const deck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.9, 0.32, 10.2)), mats.cedarWood);
+      deck.position.y = 0.44;
       g.add(deck);
-      const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 1.55, 8), mats.brass);
+      addSeabedPilings(g, spot.x, spot.z, [[-1.25, -4.4], [1.25, -4.4], [-1.25, -1.5], [1.25, -1.5], [-1.25, 1.5], [1.25, 1.5], [-1.25, 4.4], [1.25, 4.4]], 0.32);
+      for (const sx of [-1.25, 1.25]) {
+        for (const sz of [-4.4, -1.5, 1.5, 4.4]) {
+          const post = new THREE.Mesh(sharedPostGeo, mats.cedarDark);
+          post.position.set(sx, 1.18, sz);
+          g.add(post);
+        }
+        const rail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.09, 0.08, 9.0)), mats.cedarDark);
+        rail.position.set(sx, 1.55, 0);
+        g.add(rail);
+      }
+      // Tripod telescope with brass rings
+      const tripodCol = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.12, 1.18, 6)), mats.wroughtIron);
+      tripodCol.position.set(0, 1.18, -3.2);
+      const scope = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.17, 1.65, 10)), mats.brass);
       scope.rotation.x = 0.72;
-      scope.position.set(0, 1.7, -3.2);
-      g.add(scope);
-      addGlowLamp(g, -1.1, 1.3, -4.4, 0xffdf99, 1.6);
-      addGlowLamp(g, 1.1, 1.3, -4.4, 0xffdf99, 1.6);
-      addBeacon(spot, g, 4.4);
+      scope.position.set(0, 1.85, -3.2);
+      const rug = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.8, 0.04, 2.0)), cushionRoseMat);
+      rug.position.set(0, 0.62, -0.4);
+      g.add(tripodCol, scope, rug);
+      addGlowLamp(g, -1.25, 1.88, -4.4, 0xffdf99, 1.6);
+      addGlowLamp(g, 1.25, 1.88, -4.4, 0xffdf99, 1.6);
+      addBeacon(spot, g, 4.6);
     } else if (spot.kind === 'windmill_isle') {
-      const rock = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 5.2, 1.2, 10), mats.stoneBridge);
+      const rock = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.4, 5.4, 1.35, 10)), mats.stoneBridge);
       rock.position.y = 0.4;
-      g.add(rock);
-      const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 2.35, 6.4, 10), mats.fabricCream);
+      const tower = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.5, 2.38, 6.4, 12)), mats.fabricCream);
       tower.position.y = 4.0;
-      g.add(tower);
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(1.9, 1.4, 10), mats.coatBurgundy);
-      cap.position.y = 7.7;
-      g.add(cap);
+      const door = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.1, 1.85, 0.28)), mats.cedarDark);
+      door.position.set(0, 1.95, 2.2);
+      const win = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.75, 0.9)), mats.lanternPaper);
+      win.position.set(0, 4.2, 1.92);
+      const cap = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(1.95, 1.45, 12)), mats.coatBurgundy);
+      cap.position.y = 7.75;
+      g.add(rock, tower, door, win, cap);
       windmillSails = new THREE.Group();
-      windmillSails.position.set(0, 5.6, 1.75);
+      windmillSails.position.set(0, 5.65, 1.8);
       for (let i = 0; i < 4; i++) {
         const arm = new THREE.Group();
         arm.rotation.z = (i * Math.PI) / 2;
-        const spar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 4.2, 0.1), mats.cedarDark);
+        const spar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 4.2, 0.1)), mats.cedarDark);
         spar.position.y = 2.1;
         arm.add(spar);
-        const sail = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 3.2), mats.fabricCream);
+        const sail = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.85, 3.2)), mats.fabricCream);
         sail.position.set(0.45, 2.3, 0.06);
         sail.material.side = THREE.DoubleSide;
         arm.add(sail);
         windmillSails.add(arm);
       }
       g.add(windmillSails);
-      addGlowLamp(g, 0, 2.2, 2.4, 0xffca7a, 2.1);
+      addGlowLamp(g, 0, 2.4, 2.5, 0xffca7a, 2.1);
       addBeacon(spot, g, 9.6);
     } else if (spot.kind === 'heart_reef') {
       for (const s of [-1, 1]) {
         const stackCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(s * 3.8, -0.4, 0),
+          new THREE.Vector3(s * 3.8, -0.5, 0),
           new THREE.Vector3(s * 4.4, 3.2, 0),
           new THREE.Vector3(s * 1.9, 5.6, 0),
           new THREE.Vector3(0, 4.4, 0),
         ]);
-        const arch = new THREE.Mesh(new THREE.TubeGeometry(stackCurve, 14, 0.92, 8, false), mats.stoneBridge);
+        const arch = new THREE.Mesh(trackGeo(new THREE.TubeGeometry(stackCurve, 14, 0.92, 8, false)), mats.stoneBridge);
         g.add(arch);
       }
       addGlowLamp(g, 0, 1.2, 0, 0xff9fb0, 2.6);
       addBeacon(spot, g, 7.2);
     } else if (spot.kind === 'swan_fountain') {
-      const floor = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.8, 0.45, 16), marbleMat);
-      floor.position.y = 0.25;
-      g.add(floor);
+      // Tiered marble basin with shimmering water pool & twin sculpted marble swans
+      const outer = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.5, 4.9, 0.52, 16)), marbleMat);
+      outer.position.y = 0.24;
+      const rim = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(4.05, 0.24, 8, 24)), marbleMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.62;
+      const pool = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.85, 3.85, 0.14, 20)), waterPoolMat);
+      pool.position.y = 0.52;
+      const centerPed = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.68, 0.92, 1.35, 12)), marbleMat);
+      centerPed.position.y = 1.05;
+      const topBowl = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.35, 0.52, 0.38, 14)), marbleMat);
+      topBowl.position.y = 1.78;
+      g.add(outer, rim, pool, centerPed, topBowl);
+      addSeabedPilings(g, spot.x, spot.z, [[-3.4, -3.4], [3.4, -3.4], [-3.4, 3.4], [3.4, 3.4]], 0.24, marbleMat);
+      // Twin marble swans arching necks toward each other in a subtle heart silhouette
+      for (const s of [-1, 1]) {
+        const swanBody = new THREE.Mesh(sharedSwanBodyGeo, marbleMat);
+        swanBody.scale.set(0.85, 0.68, 1.25);
+        swanBody.position.set(s * 0.56, 2.08, 0);
+        swanBody.rotation.y = s * (Math.PI * 0.5);
+        const swanNeck = new THREE.Mesh(sharedSwanNeckGeo, marbleMat);
+        swanNeck.position.set(s * 0.22, 2.48, 0);
+        swanNeck.rotation.z = s * 0.42;
+        g.add(swanBody, swanNeck);
+      }
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 3.6, 8), marbleMat);
-        col.position.set(Math.cos(a) * 3.1, 2.2, Math.sin(a) * 3.1);
+        const col = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.22, 3.6, 8)), marbleMat);
+        col.position.set(Math.cos(a) * 3.15, 2.2, Math.sin(a) * 3.15);
         g.add(col);
       }
-      const dome = new THREE.Mesh(new THREE.TorusGeometry(3.1, 0.24, 8, 24), marbleMat);
+      const dome = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(3.15, 0.24, 8, 24)), marbleMat);
       dome.rotation.x = Math.PI / 2;
       dome.position.y = 4.0;
       g.add(dome);
-      addGlowLamp(g, 0, 1.4, 0, 0xffe09c, 2.6);
-      addBeacon(spot, g, 5.8);
+      addGlowLamp(g, 0, 2.65, 0, 0xffe09c, 2.5);
+      addBeacon(spot, g, 6.0);
     } else if (spot.kind === 'rainbow_cliff') {
-      const seaArch = new THREE.Mesh(new THREE.TorusGeometry(8.2, 1.85, 8, 22, Math.PI), mats.stoneBridge);
+      const seaArch = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(8.2, 1.85, 8, 22, Math.PI)), mats.stoneBridge);
       seaArch.position.y = -0.2;
       g.add(seaArch);
-      const rainbowColors = ['#f58e8e', '#f7cb88', '#8ad6a6', '#8ab8f5', '#c39cf2'];
-      rainbowColors.forEach((col, i) => {
-        const arc = new THREE.Mesh(
-          new THREE.TorusGeometry(5.6 - i * 0.28, 0.14, 6, 28, Math.PI),
-          new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.42 }),
-        );
+      rainbowMats.forEach((rmat, i) => {
+        const arc = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(5.6 - i * 0.28, 0.14, 6, 28, Math.PI)), rmat);
         arc.position.set(0, 0.1, 0.4);
         g.add(arc);
       });
       addGlowLamp(g, 0, 1.6, 0, 0xffd5a2, 2.6);
       addBeacon(spot, g, 10.6);
     } else if (spot.kind === 'rose_gazebo') {
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.1, 0.45, 12), mats.cedarWood);
+      const base = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.8, 4.1, 0.45, 12)), mats.cedarWood);
       base.position.y = 0.22;
       g.add(base);
+      addSeabedPilings(g, spot.x, spot.z, [[-2.9, -2.0], [2.9, -2.0], [-2.9, 2.0], [2.9, 2.0]], 0.22);
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 3.4, 8), mats.fabricCream);
+        const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.12, 3.4, 8)), mats.fabricCream);
         post.position.set(Math.cos(a) * 2.9, 1.9, Math.sin(a) * 2.9);
         g.add(post);
       }
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(3.15, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), mats.lotusPetal);
+      const dome = new THREE.Mesh(
+        trackGeo(new THREE.SphereGeometry(3.15, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+        mats.lotusPetal,
+      );
       dome.position.y = 3.5;
       dome.scale.set(1, 0.62, 1);
       g.add(dome);
+      const roseGeo = trackGeo(new THREE.SphereGeometry(0.32, 7, 6));
       for (let r = 0; r < 10; r++) {
         const ra = (r / 10) * Math.PI * 2;
-        const rose = new THREE.Mesh(new THREE.SphereGeometry(0.32, 7, 6), mats.lotusPetal);
+        const rose = new THREE.Mesh(roseGeo, mats.lotusPetal);
         rose.position.set(Math.cos(ra) * 2.95, 3.25 + (r % 2) * 0.25, Math.sin(ra) * 2.95);
         g.add(rose);
       }
-      addGlowLamp(g, 0, 3.1, 0, 0xffb3c8, 2.6);
+      const tbl = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.62, 0.62, 0.45, 10)), marbleMat);
+      tbl.position.y = 0.67;
+      g.add(tbl);
+      addTeaTrayProps(g, 0, 0.9, 0);
+      addGlowLamp(g, 0, 3.1, 0, 0xffb3c8, 2.5);
       addBeacon(spot, g, 6.2);
     } else if (spot.kind === 'lantern_bridge') {
+      // Continuous arched timber bridge with curved TubeGeometry handrails & grounded seabed piers
+      const railPtsL: THREE.Vector3[] = [];
+      const railPtsR: THREE.Vector3[] = [];
+      const archPts: THREE.Vector3[] = [];
       for (let s = -4; s <= 4; s++) {
-        const z = s * 1.1;
-        const y = 0.6 + (1 - (s * s) / 20) * 1.65;
-        const plank = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.14, 0.92), mats.cedarWood);
+        const z = s * 1.15;
+        const y = 0.62 + (1 - (s * s) / 18) * 1.65;
+        const plank = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.6, 0.14, 0.98)), mats.cedarWood);
         plank.position.set(0, y, z);
         g.add(plank);
+        archPts.push(new THREE.Vector3(0, y - 0.12, z));
+        railPtsL.push(new THREE.Vector3(-1.18, y + 1.15, z));
+        railPtsR.push(new THREE.Vector3(1.18, y + 1.15, z));
         if (Math.abs(s) % 2 === 0) {
-          for (const px of [-1.15, 1.15]) {
-            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.35, 6), mats.cedarDark);
-            post.position.set(px, y + 0.68, z);
+          for (const px of [-1.18, 1.18]) {
+            const post = new THREE.Mesh(sharedPostGeo, mats.cedarDark);
+            post.position.set(px, y + 0.62, z);
             g.add(post);
-            addGlowLamp(g, px, y + 1.4, z, 0xffc67d, 1.45);
+            addGlowLamp(g, px, y + 1.38, z, 0xffc67d, 1.45);
           }
         }
       }
-      addBeacon(spot, g, 5.1);
+      const railGeoL = trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPtsL), 18, 0.055, 6, false));
+      const railGeoR = trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPtsR), 18, 0.055, 6, false));
+      const archBeam = trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(archPts), 18, 0.14, 6, false));
+      g.add(new THREE.Mesh(railGeoL, mats.cedarDark), new THREE.Mesh(railGeoR, mats.cedarDark), new THREE.Mesh(archBeam, mats.cedarDark));
+      addSeabedPilings(g, spot.x, spot.z, [[-1.18, -4.6], [1.18, -4.6], [-1.18, 0], [1.18, 0], [-1.18, 4.6], [1.18, 4.6]], 0.65);
+      addBeacon(spot, g, 5.2);
     } else if (spot.kind === 'cherry_swing') {
-      const rock = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 4.1, 0.9, 10), mats.stoneBridge);
+      const rock = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.4, 4.1, 0.9, 10)), mats.stoneBridge);
       rock.position.y = 0.35;
-      g.add(rock);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.56, 4.4, 8), mats.cedarDark);
+      const trunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.32, 0.56, 4.4, 8)), mats.cedarDark);
       trunk.position.set(-1.1, 2.5, 0);
       trunk.rotation.z = -0.25;
-      g.add(trunk);
-      const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 3.6, 8), mats.cedarDark);
+      const branch = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.28, 3.6, 8)), mats.cedarDark);
       branch.position.set(0.4, 4.3, 0);
       branch.rotation.z = Math.PI / 2 - 0.14;
-      g.add(branch);
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(2.6, 12, 10), mats.lotusPetal);
+      const crown = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(2.6, 12, 10)), mats.lotusPetal);
       crown.scale.set(1.35, 0.72, 1.15);
       crown.position.set(0.1, 5.2, 0);
-      g.add(crown);
-      [-0.55, 0.55].forEach((sx) => {
-        const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.45, 6), mats.ropeMat);
-        rope.position.set(0.9 + sx * 0.4, 3.05, sx * 0.7);
-        g.add(rope);
-      });
-      const swingSeat = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.08, 1.25), mats.cedarWood);
-      swingSeat.position.set(0.9, 1.82, 0);
-      g.add(swingSeat);
+      g.add(rock, trunk, branch, crown);
+
+      const swingPivot = new THREE.Group();
+      swingPivot.position.set(0.95, 4.25, 0);
+      for (const sz of [-0.42, 0.42]) {
+        const rope = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 2.45, 5)), mats.ropeMat);
+        rope.position.set(0, -1.22, sz);
+        swingPivot.add(rope);
+      }
+      const swingSeat = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.5, 0.09, 1.12)), mats.cedarWood);
+      swingSeat.position.set(0, -2.45, 0);
+      swingPivot.add(swingSeat);
+      swingPivot.userData.interact = 'swing';
+      swingPivot.userData.spotId = spot.id;
+      g.add(swingPivot);
+      extraInteractives.push(swingPivot);
+      extraSwings.push({ pivot: swingPivot, seat: swingSeat, spotId: spot.id, phase: idx * 0.7, boostTimer: 0 });
       addGlowLamp(g, 1.8, 3.8, 0.8, 0xffc0d2, 2.2);
       addBeacon(spot, g, 7.2);
     } else if (spot.kind === 'firefly_cove') {
-      const rock = new THREE.Mesh(new THREE.CylinderGeometry(3.9, 4.5, 0.65, 10), mats.stoneBridge);
+      const rock = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.9, 4.5, 0.65, 10)), mats.stoneBridge);
       rock.position.y = 0.25;
       g.add(rock);
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.6 + (i % 2) * 0.9, 6), mats.stoneBridge);
-        pillar.position.set(Math.cos(a) * 2.5, 1.0, Math.sin(a) * 2.5);
+        const px = Math.cos(a) * 2.5;
+        const pz = Math.sin(a) * 2.5;
+        const h = 1.6 + (i % 2) * 0.9;
+        const pillar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.34, h, 6)), mats.stoneBridge);
+        pillar.position.set(px, 0.55 + h * 0.5, pz);
         g.add(pillar);
-        addGlowLamp(g, Math.cos(a) * 2.5, 2.1 + (i % 2) * 0.9, Math.sin(a) * 2.5, 0xffe48f, 1.7);
+        addGlowLamp(g, px, 0.7 + h, pz, 0xffe48f, 1.7);
       }
       addBeacon(spot, g, 4.8);
     } else if (spot.kind === 'wish_tree') {
-      const mound = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.8, 0.8, 10), mats.stoneBridge);
+      const mound = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.0, 4.8, 0.8, 10)), mats.stoneBridge);
       mound.position.y = 0.3;
-      g.add(mound);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.72, 4.6, 9), mats.cedarDark);
+      const trunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.42, 0.72, 4.6, 9)), mats.cedarDark);
       trunk.position.y = 2.6;
-      g.add(trunk);
-      const redRibbonMat = new THREE.MeshStandardMaterial({ color: '#d44c54', roughness: 0.65 });
-      const foliageMat = new THREE.MeshStandardMaterial({ color: '#f3c1b0', roughness: 0.75 });
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(2.75, 12, 10), foliageMat);
+      const crown = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(2.75, 12, 10)), foliageMat);
       crown.scale.set(1.3, 0.78, 1.3);
       crown.position.y = 5.1;
-      g.add(crown);
+      g.add(mound, trunk, crown);
+      const ribGeo = trackGeo(new THREE.BoxGeometry(0.08, 0.85, 0.04));
       for (let i = 0; i < 12; i++) {
         const a = (i / 12) * Math.PI * 2;
-        const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.04), redRibbonMat);
+        const ribbon = new THREE.Mesh(ribGeo, redRibbonMat);
         ribbon.position.set(Math.cos(a) * 2.2, 3.85 - (i % 3) * 0.2, Math.sin(a) * 2.2);
         g.add(ribbon);
       }
+      addStoneToro(g, -2.6, 0.7, 2.2, 0xffaa7a);
+      addStoneToro(g, 2.6, 0.7, 2.2, 0xffaa7a);
       addGlowLamp(g, 0, 3.2, 1.6, 0xffaa7a, 2.3);
       addBeacon(spot, g, 7.6);
     } else if (spot.kind === 'maple_pagoda') {
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.65, 4.8), mats.stoneBridge);
-      plinth.position.y = 0.3;
+      const plinth = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.2, 0.7, 5.2)), mats.stoneBridge);
+      plinth.position.y = 0.32;
       g.add(plinth);
-      for (let tier = 0; tier < 3; tier++) {
-        const w = 2.7 - tier * 0.55;
-        const y = 1.45 + tier * 1.9;
-        const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 1.35, w), mats.cedarWood);
-        wall.position.y = y;
-        g.add(wall);
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(w * 0.95, 0.95, 4), mats.roofTile);
-        roof.rotation.y = Math.PI / 4;
-        roof.position.y = y + 1.02;
-        g.add(roof);
+      for (let s = 0; s < 3; s++) {
+        const st = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.4, 0.22, 0.48)), mats.stoneBridge);
+        st.position.set(0, 0.1 + s * 0.2, 3.15 - s * 0.35);
+        g.add(st);
       }
-      addGlowLamp(g, 0, 1.9, 1.65, 0xffc670, 2.3);
-      addBeacon(spot, g, 8.2);
+      addSeabedPilings(g, spot.x, spot.z, [[-2.1, -2.1], [2.1, -2.1], [-2.1, 2.1], [2.1, 2.1]], 0.25, mats.stoneBridge);
+      for (let tier = 0; tier < 3; tier++) {
+        const w = 2.8 - tier * 0.56;
+        const y = 1.48 + tier * 1.92;
+        const wall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 1.38, w)), mats.cedarWood);
+        wall.position.y = y;
+        const win = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w * 0.48, 0.68, w + 0.05)), mats.lanternPaper);
+        win.position.y = y;
+        const roof = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(w * 1.02, 1.0, 4)), mats.roofTile);
+        roof.rotation.y = Math.PI / 4;
+        roof.position.y = y + 1.04;
+        g.add(wall, win, roof);
+      }
+      const spire = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.04, 0.09, 1.65, 8)), mats.brass);
+      spire.position.y = 7.45;
+      g.add(spire);
+      addStoneToro(g, -2.1, 0.67, 2.1, 0xffc670);
+      addStoneToro(g, 2.1, 0.67, 2.1, 0xffc670);
+      addGlowLamp(g, 0, 1.9, 1.75, 0xffc670, 2.2);
+      addBeacon(spot, g, 8.8);
     } else if (spot.kind === 'sunset_pier') {
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.34, 11.2), mats.cedarWood);
-      deck.position.y = 0.42;
+      const deck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.4, 0.34, 11.4)), mats.cedarWood);
+      deck.position.y = 0.44;
       g.add(deck);
-      for (const sx of [-0.62, 0.62]) {
-        const chair = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.35, 1.35), mats.fabricCream);
-        chair.position.set(sx, 0.72, -3.6);
-        g.add(chair);
-        const back = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.68, 0.16), mats.cedarDark);
+      addSeabedPilings(g, spot.x, spot.z, [[-1.4, -4.8], [1.4, -4.8], [-1.4, -1.6], [1.4, -1.6], [-1.4, 1.6], [1.4, 1.6], [-1.4, 4.8], [1.4, 4.8]], 0.32);
+      for (const sx of [-0.68, 0.68]) {
+        const chair = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.76, 0.32, 1.38)), mats.fabricCream);
+        chair.position.set(sx, 0.74, -3.6);
+        const back = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.76, 0.68, 0.14)), mats.cedarDark);
         back.position.set(sx, 1.08, -3.0);
         back.rotation.x = 0.28;
-        g.add(back);
+        g.add(chair, back);
       }
-      addGlowLamp(g, -1.35, 1.6, -5.2, 0xffcf80, 1.8);
-      addGlowLamp(g, 1.35, 1.6, -5.2, 0xffcf80, 1.8);
+      const sideTbl = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.42, 0.46)), mats.cedarDark);
+      sideTbl.position.set(0, 0.82, -3.6);
+      g.add(sideTbl);
+      addTeaTrayProps(g, 0, 1.03, -3.6);
+      addGlowLamp(g, -1.45, 1.6, -5.2, 0xffcf80, 1.8);
+      addGlowLamp(g, 1.45, 1.6, -5.2, 0xffcf80, 1.8);
       addBeacon(spot, g, 4.6);
     } else if (spot.kind === 'crystal_grotto') {
-      const arch = new THREE.Mesh(new THREE.TorusGeometry(4.6, 1.05, 8, 20, Math.PI), mats.stoneBridge);
+      const arch = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(4.6, 1.05, 8, 20, Math.PI)), mats.stoneBridge);
       arch.position.y = -0.1;
       g.add(arch);
-      const crystalMatA = new THREE.MeshStandardMaterial({
-        color: '#f5b2cc',
-        emissive: '#d6789c',
-        emissiveIntensity: 0.42,
-        roughness: 0.18,
-        metalness: 0.25,
-      });
-      const crystalMatB = new THREE.MeshStandardMaterial({
-        color: '#8ce3da',
-        emissive: '#45ada3',
-        emissiveIntensity: 0.38,
-        roughness: 0.18,
-        metalness: 0.25,
-      });
+      const spireGeo = trackGeo(new THREE.ConeGeometry(0.38, 1.75, 5));
       for (let i = 0; i < 8; i++) {
         const a = (i / 7) * Math.PI;
-        const spire = new THREE.Mesh(
-          new THREE.ConeGeometry(0.38, 1.6 + (i % 3) * 0.45, 5),
-          i % 2 === 0 ? crystalMatA : crystalMatB,
-        );
+        const spire = new THREE.Mesh(spireGeo, i % 2 === 0 ? crystalMatA : crystalMatB);
+        spire.scale.y = 0.9 + (i % 3) * 0.25;
         spire.position.set(Math.cos(a) * 4.1, Math.sin(a) * 4.1, (i % 2 === 0 ? 1 : -1) * 0.45);
         spire.rotation.z = a - Math.PI / 2;
         g.add(spire);
@@ -4211,76 +4703,95 @@ function buildCheckInLandmarks(
       addGlowLamp(g, 0, 2.2, 0, 0x9ef0e6, 2.6);
       addBeacon(spot, g, 7.0);
     } else if (spot.kind === 'moon_swing') {
-      const rock = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 4.2, 0.7, 10), mats.stoneBridge);
+      const rock = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.4, 4.2, 0.72, 10)), mats.stoneBridge);
       rock.position.y = 0.25;
-      g.add(rock);
-      const moonMat = new THREE.MeshStandardMaterial({
-        color: '#fff1b8',
-        emissive: '#ffd278',
-        emissiveIntensity: 0.65,
-        roughness: 0.35,
-      });
-      const crescent = new THREE.Mesh(new THREE.TorusGeometry(2.8, 0.42, 10, 26, Math.PI * 1.45), moonMat);
-      crescent.position.y = 3.2;
+      const crescent = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(2.9, 0.42, 10, 26, Math.PI * 1.45)), moonMat);
+      crescent.position.y = 3.35;
       crescent.rotation.z = 0.65;
-      g.add(crescent);
+      g.add(rock, crescent);
+      // Animated hanging moon swing seat registered for sitting & boosting!
+      const swingPivot = new THREE.Group();
+      swingPivot.position.set(0, 4.2, 0.2);
+      for (const sx of [-0.46, 0.46]) {
+        const rope = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 2.55, 5)), mats.ropeMat);
+        rope.position.set(sx, -1.27, 0);
+        swingPivot.add(rope);
+      }
+      const swingSeat = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.08, 0.09, 0.46)), mats.fabricCream);
+      swingSeat.position.set(0, -2.55, 0);
+      swingPivot.add(swingSeat);
+      swingPivot.userData.interact = 'swing';
+      swingPivot.userData.spotId = spot.id;
+      g.add(swingPivot);
+      extraInteractives.push(swingPivot);
+      extraSwings.push({ pivot: swingPivot, seat: swingSeat, spotId: spot.id, phase: idx * 0.85, boostTimer: 0 });
       addGlowLamp(g, 0, 3.0, 0.4, 0xffe49c, 2.8);
       addBeacon(spot, g, 6.8);
     } else if (spot.kind === 'music_pavilion') {
-      const deck = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.4, 0.5, 8), mats.cedarWood);
-      deck.position.y = 0.22;
+      const deck = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.1, 4.5, 0.5, 8)), mats.cedarWood);
+      deck.position.y = 0.24;
       g.add(deck);
+      addSeabedPilings(g, spot.x, spot.z, [[-3.1, -2.2], [3.1, -2.2], [-3.1, 2.2], [3.1, 2.2]], 0.22);
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.4, 7), mats.cedarDark);
-        post.position.set(Math.cos(a) * 2.8, 1.9, Math.sin(a) * 2.8);
+        const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 3.45, 7)), mats.cedarDark);
+        post.position.set(Math.cos(a) * 2.85, 1.95, Math.sin(a) * 2.85);
         g.add(post);
       }
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.1, 1.65, 8), mats.roofTile);
-      roof.position.y = 4.35;
-      g.add(roof);
-      const harpFrame = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.08, 7, 16, Math.PI * 1.2), mats.brass);
+      const roof = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(4.2, 1.7, 8)), mats.roofTile);
+      roof.position.y = 4.4;
+      const harpFrame = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.88, 0.085, 7, 16, Math.PI * 1.2)), mats.brass);
       harpFrame.position.y = 1.65;
       harpFrame.rotation.z = 0.35;
-      g.add(harpFrame);
+      g.add(roof, harpFrame);
+      addHarpStrings(g, 0, 0.85, 0, 1.45, 6);
       addGlowLamp(g, 0, 1.85, 0, 0xffd592, 2.3);
       addBeacon(spot, g, 6.4);
     } else if (spot.kind === 'floral_arch') {
-      const arch = new THREE.Mesh(new THREE.TorusGeometry(3.9, 0.28, 8, 24, Math.PI), mats.fabricCream);
+      const arch = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(3.9, 0.28, 8, 24, Math.PI)), mats.fabricCream);
       arch.position.y = 0.2;
       g.add(arch);
+      const bloomGeo = trackGeo(new THREE.SphereGeometry(0.42, 7, 6));
       for (let i = 0; i < 11; i++) {
         const a = (i / 10) * Math.PI;
-        const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.42, 7, 6), mats.lotusPetal);
+        const bloom = new THREE.Mesh(bloomGeo, mats.lotusPetal);
         bloom.position.set(Math.cos(a) * 3.9, 0.3 + Math.sin(a) * 3.9, (i % 2 === 0 ? 1 : -1) * 0.22);
         g.add(bloom);
       }
+      addSeabedPilings(g, spot.x, spot.z, [[-3.9, 0], [3.9, 0]], 0.3);
       addGlowLamp(g, 0, 4.15, 0, 0xffc2d2, 2.5);
       addBeacon(spot, g, 5.4);
     } else if (spot.kind === 'floating_stage') {
-      const deck = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.8, 0.48, 8), mats.cedarWood);
-      deck.position.y = 0.22;
-      g.add(deck);
+      const deck = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.6, 4.9, 0.48, 8)), mats.cedarWood);
+      deck.position.y = 0.24;
+      const trim = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(4.62, 0.08, 6, 8)), mats.brass);
+      trim.rotation.x = Math.PI / 2;
+      trim.position.y = 0.46;
+      const rug = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(2.8, 2.8, 0.06, 16)), cushionRoseMat);
+      rug.position.y = 0.5;
+      g.add(deck, trim, rug);
+      addSeabedPilings(g, spot.x, spot.z, [[-3.6, -2.5], [3.6, -2.5], [-3.6, 2.5], [3.6, 2.5]], 0.2);
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
-        addGlowLamp(g, Math.cos(a) * 3.9, 0.88, Math.sin(a) * 3.9, 0xffd58f, 1.55);
+        addGlowLamp(g, Math.cos(a) * 3.95, 0.88, Math.sin(a) * 3.95, 0xffd58f, 1.5);
       }
       addBeacon(spot, g, 4.5);
     } else if (spot.kind === 'love_lock_pier') {
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.3, 8.8), mats.cedarWood);
-      deck.position.y = 0.38;
+      const deck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.9, 0.32, 9.2)), mats.cedarWood);
+      deck.position.y = 0.42;
       g.add(deck);
-      for (const sx of [-1.2, 1.2]) {
-        for (const sz of [-3.2, 0, 3.2]) {
-          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 1.4, 6), mats.cedarDark);
-          post.position.set(sx, 1.08, sz);
+      addSeabedPilings(g, spot.x, spot.z, [[-1.2, -3.6], [1.2, -3.6], [-1.2, 0], [1.2, 0], [-1.2, 3.6], [1.2, 3.6]], 0.32);
+      for (const sx of [-1.22, 1.22]) {
+        for (const sz of [-3.4, 0, 3.4]) {
+          const post = new THREE.Mesh(sharedPostGeo, mats.cedarDark);
+          post.position.set(sx, 1.12, sz);
           g.add(post);
         }
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 7.0), mats.cedarDark);
+        const rail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.1, 0.1, 7.2)), mats.cedarDark);
         rail.position.set(sx, 1.55, 0);
         g.add(rail);
         for (let l = -2.4; l <= 2.4; l += 0.8) {
-          const lock = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.14), mats.brass);
+          const lock = new THREE.Mesh(sharedLockGeo, mats.brass);
           lock.position.set(sx, 1.38, l);
           g.add(lock);
         }
@@ -4288,124 +4799,180 @@ function buildCheckInLandmarks(
       addGlowLamp(g, 0, 1.9, -4.1, 0xffb8ca, 2.2);
       addBeacon(spot, g, 4.7);
     } else if (spot.kind === 'sakura_shrine') {
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.5, 0.55, 8), mats.stoneBridge);
-      base.position.y = 0.24;
+      const base = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.1, 4.7, 0.55, 8)), mats.stoneBridge);
+      base.position.y = 0.28;
       g.add(base);
-      const shrineMat = new THREE.MeshStandardMaterial({ color: '#c8504b', roughness: 0.55 });
-      for (const sx of [-1.6, 1.6]) {
-        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 4.2, 8), shrineMat);
-        pillar.position.set(sx, 2.35, 0);
-        g.add(pillar);
+      addSeabedPilings(g, spot.x, spot.z, [[-3.1, -2.1], [3.1, -2.1], [-3.1, 2.1], [3.1, 2.1]], 0.25, mats.stoneBridge);
+      for (const sx of [-1.7, 1.7]) {
+        const plinth = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.32, 0.32, 8)), mats.stoneBridge);
+        plinth.position.set(sx, 0.65, 0);
+        const pillar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.19, 0.23, 4.2, 8)), shrineMat);
+        pillar.position.set(sx, 2.65, 0);
+        g.add(plinth, pillar);
       }
-      const lintel = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.34, 0.45), shrineMat);
-      lintel.position.y = 4.45;
-      g.add(lintel);
-      addGlowLamp(g, 0, 3.85, 0, 0xffd088, 2.4);
-      addBeacon(spot, g, 6.2);
+      const nuki = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.7, 0.22, 0.26)), shrineMat);
+      nuki.position.y = 3.92;
+      const kasagiCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-3.0, 4.95, 0),
+        new THREE.Vector3(-1.4, 4.65, 0),
+        new THREE.Vector3(0, 4.58, 0),
+        new THREE.Vector3(1.4, 4.65, 0),
+        new THREE.Vector3(3.0, 4.95, 0),
+      ]);
+      const kasagi = new THREE.Mesh(trackGeo(new THREE.TubeGeometry(kasagiCurve, 16, 0.22, 6, false)), shrineMat);
+      const bell = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.26, 8, 8)), mats.brass);
+      bell.position.set(0, 3.62, 0);
+      g.add(nuki, kasagi, bell);
+      addStoneToro(g, -2.8, 0.55, 2.1, 0xffd088);
+      addStoneToro(g, 2.8, 0.55, 2.1, 0xffd088);
+      addGlowLamp(g, 0, 4.15, 0, 0xffd088, 2.3);
+      addBeacon(spot, g, 6.4);
     } else if (spot.kind === 'crystal_fountain') {
-      const basin = new THREE.Mesh(new THREE.CylinderGeometry(4.1, 4.6, 0.55, 14), marbleMat);
-      basin.position.y = 0.24;
-      g.add(basin);
-      const crystalMat = new THREE.MeshStandardMaterial({
-        color: '#9ee8df',
-        emissive: '#58c4b8',
-        emissiveIntensity: 0.55,
-        roughness: 0.16,
-        metalness: 0.25,
-      });
+      const basin = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.1, 4.6, 0.55, 14)), marbleMat);
+      basin.position.y = 0.26;
+      const rim = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(3.85, 0.2, 8, 22)), marbleMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.56;
+      const pool = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.7, 3.7, 0.12, 18)), waterPoolMat);
+      pool.position.y = 0.49;
+      const centerSpire = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.58, 3.85, 6)), crystalMat);
+      centerSpire.position.y = 2.4;
+      g.add(basin, rim, pool, centerSpire);
+      addSeabedPilings(g, spot.x, spot.z, [[-3.1, -3.1], [3.1, -3.1], [-3.1, 3.1], [3.1, 3.1]], 0.22, marbleMat);
+      const shardGeo = trackGeo(new THREE.ConeGeometry(0.42, 2.45, 5));
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        const shard = new THREE.Mesh(new THREE.ConeGeometry(0.45, 2.4 + (i % 2) * 0.9, 5), crystalMat);
-        shard.position.set(Math.cos(a) * 1.15, 1.55, Math.sin(a) * 1.15);
-        shard.rotation.z = Math.cos(a) * 0.22;
+        const shard = new THREE.Mesh(shardGeo, i % 2 === 0 ? crystalMat : crystalMatB);
+        shard.scale.y = 0.8 + (i % 2) * 0.38;
+        shard.position.set(Math.cos(a) * 1.28, 1.55, Math.sin(a) * 1.28);
+        shard.rotation.z = Math.cos(a) * 0.26;
+        shard.rotation.x = -Math.sin(a) * 0.22;
         g.add(shard);
       }
-      addGlowLamp(g, 0, 2.4, 0, 0xa8f5eb, 2.6);
-      addBeacon(spot, g, 5.2);
+      addGlowLamp(g, 0, 2.7, 0, 0xa8f5eb, 2.6);
+      addBeacon(spot, g, 5.6);
     } else if (spot.kind === 'crescent_gazebo') {
-      const deck = new THREE.Mesh(new THREE.CylinderGeometry(3.9, 4.3, 0.48, 12), marbleMat);
-      deck.position.y = 0.22;
+      const deck = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.9, 4.3, 0.48, 12)), marbleMat);
+      deck.position.y = 0.24;
       g.add(deck);
+      addSeabedPilings(g, spot.x, spot.z, [[-2.6, -2.6], [2.6, -2.6], [-2.6, 2.6], [2.6, 2.6]], 0.2, marbleMat);
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.5, 8), marbleMat);
+        const col = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.12, 0.14, 3.5, 8)), marbleMat);
         col.position.set(Math.cos(a) * 2.5, 1.95, Math.sin(a) * 2.5);
         g.add(col);
       }
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(2.9, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), mats.fabricCream);
+      const dome = new THREE.Mesh(
+        trackGeo(new THREE.SphereGeometry(2.9, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+        mats.fabricCream,
+      );
       dome.position.y = 3.6;
       dome.scale.set(1, 0.55, 1);
-      g.add(dome);
+      const tbl = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.6, 0.6, 0.42, 10)), marbleMat);
+      tbl.position.y = 0.69;
+      g.add(dome, tbl);
+      addTeaTrayProps(g, 0, 0.9, 0);
       addGlowLamp(g, 0, 2.6, 0, 0xffe4a0, 2.4);
       addBeacon(spot, g, 6.2);
     } else if (spot.kind === 'bamboo_bridge') {
+      const railL: THREE.Vector3[] = [];
+      const railR: THREE.Vector3[] = [];
       for (let s = -4; s <= 4; s++) {
-        const z = s * 1.05;
-        const y = 0.45 + (1 - (s * s) / 20) * 1.45;
-        const span = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.14, 0.88), bambooMat);
+        const z = s * 1.1;
+        const y = 0.48 + (1 - (s * s) / 18) * 1.45;
+        const span = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.4, 0.14, 0.92)), bambooMat);
         span.position.set(0, y, z);
         g.add(span);
+        railL.push(new THREE.Vector3(-1.08, y + 0.95, z));
+        railR.push(new THREE.Vector3(1.08, y + 0.95, z));
+        if (Math.abs(s) % 2 === 0) {
+          for (const px of [-1.08, 1.08]) {
+            const p = new THREE.Mesh(sharedPostGeo, bambooMat);
+            p.scale.y = 0.85;
+            p.position.set(px, y + 0.48, z);
+            g.add(p);
+          }
+        }
       }
-      addGlowLamp(g, -1.0, 1.9, 0, 0xffd584, 1.9);
-      addGlowLamp(g, 1.0, 1.9, 0, 0xffd584, 1.9);
+      g.add(
+        new THREE.Mesh(trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railL), 16, 0.055, 6, false)), bambooMat),
+        new THREE.Mesh(trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railR), 16, 0.055, 6, false)), bambooMat),
+      );
+      addSeabedPilings(g, spot.x, spot.z, [[-1.08, -4.4], [1.08, -4.4], [-1.08, 0], [1.08, 0], [-1.08, 4.4], [1.08, 4.4]], 0.52, bambooMat);
+      addGlowLamp(g, -1.08, 2.05, 0, 0xffd584, 1.85);
+      addGlowLamp(g, 1.08, 2.05, 0, 0xffd584, 1.85);
       addBeacon(spot, g, 4.9);
     } else if (spot.kind === 'tea_pavilion') {
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.45, 5.6), mats.cedarWood);
-      deck.position.y = 0.4;
+      const deck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.8, 0.42, 5.8)), mats.cedarWood);
+      deck.position.y = 0.44;
       g.add(deck);
-      for (const sx of [-2.2, 2.2]) {
-        for (const sz of [-2.2, 2.2]) {
-          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.2, 7), mats.cedarDark);
-          post.position.set(sx, 2.1, sz);
+      addSeabedPilings(g, spot.x, spot.z, [[-2.4, -2.4], [2.4, -2.4], [-2.4, 2.4], [2.4, 2.4]], 0.25);
+      for (const sx of [-2.25, 2.25]) {
+        for (const sz of [-2.25, 2.25]) {
+          const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.12, 0.14, 3.25, 7)), mats.cedarDark);
+          post.position.set(sx, 2.15, sz);
           g.add(post);
         }
       }
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.4, 1.5, 4), mats.roofTile);
+      const roof = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(4.5, 1.55, 4)), mats.roofTile);
       roof.rotation.y = Math.PI / 4;
-      roof.position.y = 4.35;
-      g.add(roof);
-      const table = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.7, 0.42, 10), mats.cedarDark);
+      roof.position.y = 4.4;
+      const table = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.72, 0.72, 0.4, 10)), mats.cedarDark);
       table.position.y = 0.85;
-      g.add(table);
+      const cushA = new THREE.Mesh(sharedCushionGeo, cushionRoseMat);
+      cushA.position.set(-1.12, 0.7, 0);
+      const cushB = new THREE.Mesh(sharedCushionGeo, cushionJadeMat);
+      cushB.position.set(1.12, 0.7, 0);
+      g.add(roof, table, cushA, cushB);
+      addTeaTrayProps(g, 0, 1.06, 0);
       addGlowLamp(g, 0, 2.8, 0, 0xffc878, 2.3);
       addBeacon(spot, g, 6.2);
     } else if (spot.kind === 'harp_dock') {
-      const dock = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.8, 0.45, 10), mats.cedarWood);
-      dock.position.y = 0.25;
-      g.add(dock);
-      const harp = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.1, 8, 20, Math.PI * 1.25), mats.brass);
-      harp.position.y = 1.9;
+      const dock = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.6, 3.9, 0.45, 10)), mats.cedarWood);
+      dock.position.y = 0.26;
+      const harp = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(1.38, 0.1, 8, 20, Math.PI * 1.25)), mats.brass);
+      harp.position.y = 1.95;
       harp.rotation.z = 0.35;
-      g.add(harp);
+      const ped = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.9, 1.1, 0.28, 10)), mats.cedarDark);
+      ped.position.y = 0.6;
+      g.add(dock, harp, ped);
+      addHarpStrings(g, 0, 0.72, 0, 2.15, 7);
+      addSeabedPilings(g, spot.x, spot.z, [[-2.6, -2.2], [2.6, -2.2], [-2.6, 2.2], [2.6, 2.2]], 0.22);
       addGlowLamp(g, 0, 2.2, 0, 0xffe094, 2.4);
       addBeacon(spot, g, 5.1);
     } else if (spot.kind === 'sky_observatory') {
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.4, 0.7, 12), mats.stoneBridge);
+      const base = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.9, 4.5, 0.72, 12)), mats.stoneBridge);
       base.position.y = 0.3;
-      g.add(base);
-      const brassRing = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.12, 8, 24), mats.brass);
+      const brassRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(2.25, 0.12, 8, 24)), mats.brass);
       brassRing.position.y = 2.6;
       brassRing.rotation.x = 0.48;
-      g.add(brassRing);
-      const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.4, 10), mats.brass);
-      scope.position.set(0, 2.4, 0);
+      const eqRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(1.85, 0.08, 6, 22)), mats.brass);
+      eqRing.position.y = 2.6;
+      eqRing.rotation.y = Math.PI / 3;
+      const scope = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.16, 0.22, 2.45, 10)), mats.brass);
+      scope.position.set(0, 2.45, 0);
       scope.rotation.x = 0.78;
-      g.add(scope);
+      g.add(base, brassRing, eqRing, scope);
+      addStoneToro(g, -2.6, 0.65, 2.2, 0xfff0b2);
+      addStoneToro(g, 2.6, 0.65, 2.2, 0xfff0b2);
       addGlowLamp(g, 0, 3.2, 0, 0xfff0b2, 2.5);
       addBeacon(spot, g, 5.8);
     }
 
-    const ptLight = new THREE.PointLight(0xffcb82, 2.5, 17, 1.5);
-    ptLight.position.set(0, 3.0, 0);
-    g.add(ptLight);
-    lanternLights.push(ptLight);
+    // Strategic regional PointLight pooling (~13 lights instead of 50!) cuts fragment shader cost dramatically
+    if (idx % 4 === 0) {
+      const ptLight = new THREE.PointLight(0xffcb82, 2.8, 22, 1.5);
+      ptLight.position.set(0, 3.2, 0);
+      g.add(ptLight);
+      lanternLights.push(ptLight);
+    }
 
     g.userData.interact = 'checkin';
     g.userData.spotId = spot.id;
     scene.add(g);
-  }
+  });
 
-  return { windmillSails, checkInBeacons };
+  return { windmillSails, checkInBeacons, extraSwings, extraInteractives, disposableGeos, disposableMats };
 }
 
 function buildFireworks(mats: WorldMaterials, scene: THREE.Scene): FireworkBurstVisual[] {
@@ -4491,6 +5058,7 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
     boat.wishingBell.group,
     boat.bowLanternSwing,
     ...checkInData.checkInBeacons.map((b) => b.ring),
+    ...checkInData.extraInteractives,
   ];
 
   const roamAvatarRig = createChibiPersonRig(mats, DEFAULT_AVATAR_CUSTOMIZATION, 0);
@@ -4520,36 +5088,52 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
   diveBubbles.frustumCulled = false;
   scene.add(diveBubbles);
 
-  // Swim / wading surface ripple rings & splash foam droplets
+  // Swim / wading soft feathered water ripple rings & crisp white splash droplets
   const swimRipples: THREE.Mesh[] = [];
-  const swimRippleGeo = new THREE.RingGeometry(0.32, 0.44, 24);
+  const swimRippleGeo = new THREE.PlaneGeometry(1.05, 1.05);
   swimRippleGeo.rotateX(-Math.PI / 2);
+  const rippleMats: THREE.MeshBasicMaterial[] = [];
   for (let i = 0; i < 3; i++) {
-    const rMesh = new THREE.Mesh(
-      swimRippleGeo,
-      new THREE.MeshBasicMaterial({
-        color: '#eef8ff',
-        transparent: true,
-        opacity: 0,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
+    const rMat = new THREE.MeshBasicMaterial({
+      map: mats.wakeRingTex,
+      color: '#e6f5ff',
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    rippleMats.push(rMat);
+    const rMesh = new THREE.Mesh(swimRippleGeo, rMat);
     rMesh.visible = false;
     scene.add(rMesh);
     swimRipples.push(rMesh);
   }
+
+  const foamDropCanvas = document.createElement('canvas');
+  foamDropCanvas.width = 64;
+  foamDropCanvas.height = 64;
+  const fCtx = foamDropCanvas.getContext('2d');
+  if (fCtx) {
+    const grad = fCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+    grad.addColorStop(0.42, 'rgba(225, 245, 255, 0.58)');
+    grad.addColorStop(1, 'rgba(210, 240, 255, 0)');
+    fCtx.fillStyle = grad;
+    fCtx.fillRect(0, 0, 64, 64);
+  }
+  const foamDropTex = new THREE.CanvasTexture(foamDropCanvas);
+  foamDropTex.colorSpace = THREE.SRGBColorSpace;
 
   const foamCount = 24;
   const foamPos = new Float32Array(foamCount * 3);
   const foamGeo = new THREE.BufferGeometry();
   foamGeo.setAttribute('position', new THREE.BufferAttribute(foamPos, 3));
   const foamMat = new THREE.PointsMaterial({
-    size: 0.22,
-    map: mats.softGlowTex,
-    color: '#ffffff',
+    size: 0.14,
+    map: foamDropTex,
+    color: '#f2fbff',
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.68,
     depthWrite: false,
   });
   const swimFoam = new THREE.Points(foamGeo, foamMat);
@@ -4557,18 +5141,40 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
   swimFoam.frustumCulled = false;
   scene.add(swimFoam);
 
+  // Pooled splash droplet burst for oar strokes & dive entries (zero per-frame allocations)
+  const splashCount = 48;
+  const splashPos = new Float32Array(splashCount * 3);
+  const splashVelocities = new Float32Array(splashCount * 3);
+  const splashAges = new Float32Array(splashCount);
+  splashAges.fill(99);
+  for (let i = 0; i < splashCount; i++) splashPos[i * 3 + 1] = -50;
+  const splashGeo = new THREE.BufferGeometry();
+  splashGeo.setAttribute('position', new THREE.BufferAttribute(splashPos, 3));
+  const splashMat = new THREE.PointsMaterial({
+    size: 0.28,
+    map: mats.softGlowTex,
+    color: '#eef9ff',
+    transparent: true,
+    opacity: 0.8,
+    depthWrite: false,
+  });
+  const splashPoints = new THREE.Points(splashGeo, splashMat);
+  splashPoints.frustumCulled = false;
+  scene.add(splashPoints);
+
   // Romantic flock of 12 doves gliding in an iconic Heart Formation across the sky
   const heartBirdsGroup = new THREE.Group();
   const heartBirdWings: THREE.Object3D[] = [];
   const hBirdMat = new THREE.MeshStandardMaterial({ color: '#fff8f2', roughness: 0.55 });
   const hWingGeo = new THREE.BoxGeometry(0.62, 0.04, 0.22);
+  const hBodyGeo = new THREE.CapsuleGeometry(0.11, 0.28, 4, 6);
   for (let i = 0; i < 12; i++) {
     const u = (i / 12) * Math.PI * 2;
     const hx = 16 * Math.pow(Math.sin(u), 3) * 0.42;
     const hy = (13 * Math.cos(u) - 5 * Math.cos(2 * u) - 2 * Math.cos(3 * u) - Math.cos(4 * u)) * 0.34;
     const bird = new THREE.Group();
     bird.position.set(hx, hy, (i % 3 - 1) * 0.7);
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.28, 4, 6), hBirdMat);
+    const body = new THREE.Mesh(hBodyGeo, hBirdMat);
     body.rotation.x = Math.PI / 2;
     bird.add(body);
     const lw = new THREE.Mesh(hWingGeo, hBirdMat);
@@ -4584,11 +5190,14 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
 
   // Grounded multi-layer environmental dressing around check-in islets & coves
   // (Every prop sits flush on islandWalkHeightAt or on a wooden pontoon deck with seabed pilings!)
-  const swings: Array<{ pivot: THREE.Group; spotId: string; phase: number; boostTimer: number }> = [];
+  const swings: Array<{ pivot: THREE.Group; seat: THREE.Mesh; spotId: string; phase: number; boostTimer: number }> = [
+    ...checkInData.extraSwings,
+  ];
+  const benches: Array<{ group: THREE.Group; seatY: number; spotId: string }> = [];
   const collectibles: Array<{ group: THREE.Group; spotId: string; baseY: number; phase: number; collected: boolean }> = [];
   const shoreBoats: Array<{ group: THREE.Group; phase: number }> = [];
-  const disposableGeos: THREE.BufferGeometry[] = [];
-  const disposableMats: THREE.Material[] = [];
+  const disposableGeos: THREE.BufferGeometry[] = [...checkInData.disposableGeos, hBodyGeo, splashGeo];
+  const disposableMats: THREE.Material[] = [...checkInData.disposableMats, ...rippleMats, splashMat];
 
   const pontoonDeckGeo = new THREE.CylinderGeometry(1.45, 1.5, 0.16, 10);
   const pontoonPilingGeo = new THREE.CylinderGeometry(0.08, 0.09, 2.2, 6);
@@ -4676,7 +5285,42 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
   }
   coralInst.instanceMatrix.needsUpdate = true;
   if (coralInst.instanceColor) coralInst.instanceColor.needsUpdate = true;
+  coralInst.computeBoundingSphere();
   scene.add(coralInst);
+
+  // Mossy shoreline boulders & stepping stones encircling karst islands for organic waterfront silhouette
+  const boulderGeo = new THREE.DodecahedronGeometry(0.9, 1);
+  const boulderMat = new THREE.MeshStandardMaterial({ roughness: 0.88, metalness: 0.02 });
+  const bouldersPerIsland = 7;
+  const shoreBoulderCount = ISLAND_COLLIDERS.length * bouldersPerIsland;
+  const shoreBoulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, shoreBoulderCount);
+  disposableGeos.push(boulderGeo);
+  disposableMats.push(boulderMat);
+  const boulderTones = ['#5e6664', '#6d7569', '#535e5a', '#7c7e73'];
+  let bi = 0;
+  ISLAND_COLLIDERS.forEach((isl, iIdx) => {
+    for (let k = 0; k < bouldersPerIsland; k++) {
+      const ang = (k / bouldersPerIsland) * Math.PI * 2 + iIdx * 0.61;
+      const dist = isl.radius * (0.94 + ((iIdx + k) % 3) * 0.06);
+      const bx = isl.x + Math.cos(ang) * dist;
+      const bz = isl.z + Math.sin(ang) * dist;
+      const scX = 0.85 + ((iIdx * 3 + k * 5) % 8) * 0.16;
+      const scY = 0.45 + ((iIdx * 5 + k * 3) % 6) * 0.13;
+      const scZ = 0.8 + ((iIdx * 7 + k * 2) % 7) * 0.15;
+      dummy.position.set(bx, -0.05 + scY * 0.25, bz);
+      dummy.rotation.set(((k * 3) % 5) * 0.08, ang, ((iIdx + k) % 4) * 0.09);
+      dummy.scale.set(scX, scY, scZ);
+      dummy.updateMatrix();
+      shoreBoulderInst.setMatrixAt(bi, dummy.matrix);
+      tmpColor.set(boulderTones[(iIdx + k) % boulderTones.length]);
+      shoreBoulderInst.setColorAt(bi, tmpColor);
+      bi++;
+    }
+  });
+  shoreBoulderInst.instanceMatrix.needsUpdate = true;
+  if (shoreBoulderInst.instanceColor) shoreBoulderInst.instanceColor.needsUpdate = true;
+  shoreBoulderInst.computeBoundingSphere();
+  scene.add(shoreBoulderInst);
 
   CHECKIN_SPOTS.forEach((spot, idx) => {
     for (let k = 0; k < 4; k++) {
@@ -4792,6 +5436,7 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
       }
       scene.add(benchG);
       interactiveObjects.push(benchG);
+      benches.push({ group: benchG, seatY: bBaseY + 0.48, spotId: spot.id });
     }
 
     // Interactive animated garden swing grounded cleanly with swinging pivot!
@@ -4826,7 +5471,7 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
       swingG.add(swingPivot);
       scene.add(swingG);
       interactiveObjects.push(swingG);
-      swings.push({ pivot: swingPivot, spotId: spot.id, phase: idx * 0.9, boostTimer: 0 });
+      swings.push({ pivot: swingPivot, seat: sSeat, spotId: spot.id, phase: idx * 0.9, boostTimer: 0 });
     }
 
     // Glowing one-time collectible blossom/seashell grounded cleanly above real surface
@@ -4893,6 +5538,9 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
   flowerInst.instanceMatrix.needsUpdate = true;
   shellInst.instanceMatrix.needsUpdate = true;
   grassInst.instanceMatrix.needsUpdate = true;
+  flowerInst.computeBoundingSphere();
+  shellInst.computeBoundingSphere();
+  grassInst.computeBoundingSphere();
   scene.add(flowerInst);
   scene.add(shellInst);
   scene.add(grassInst);
@@ -4935,8 +5583,16 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
     windmillSails: checkInData.windmillSails,
     checkInBeacons: checkInData.checkInBeacons,
     swings,
+    benches,
     collectibles,
     shoreBoats,
+    splashParticles: {
+      points: splashPoints,
+      velocities: splashVelocities,
+      ages: splashAges,
+      maxAge: 0.72,
+      cursor: 0,
+    },
     swayFoliage,
     dispose: () => {
       fireflyData.points.geometry.dispose();
@@ -4952,6 +5608,8 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
       bubbleGeo.dispose();
       bubbleMat.dispose();
       swimRippleGeo.dispose();
+      rippleMats.forEach((m) => m.dispose());
+      foamDropTex.dispose();
       foamGeo.dispose();
       foamMat.dispose();
       disposableGeos.forEach((g) => g.dispose());

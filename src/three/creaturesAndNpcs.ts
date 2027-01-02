@@ -138,6 +138,7 @@ export function createChibiPersonRig(
   leanX = 0,
 ): ChibiPersonRig {
   const group = new THREE.Group();
+  group.rotation.order = 'YXZ';
 
   const skinMat = new THREE.MeshStandardMaterial({ color: initialCustom.skinTone, roughness: 0.66 });
   const coatMat = new THREE.MeshStandardMaterial({ color: initialCustom.outfitColor, roughness: 0.82 });
@@ -214,6 +215,7 @@ export function createChibiPersonRig(
 
   // Expressive oversized chibi headGroup
   const headGroup = new THREE.Group();
+  headGroup.rotation.order = 'YXZ';
   headGroup.position.set(-leanX * 0.25, 0.52, 0.01);
   headGroup.rotation.z = leanX * 1.2;
   group.add(headGroup);
@@ -379,6 +381,7 @@ export function createChibiPersonRig(
   const armPivots: THREE.Group[] = [];
   for (const side of [-1, 1]) {
     const pivot = new THREE.Group();
+    pivot.rotation.order = 'YXZ';
     pivot.position.set(side * 0.19 - leanX * 0.15, 0.43, 0.01);
 
     const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), coatMat);

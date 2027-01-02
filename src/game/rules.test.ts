@@ -28,6 +28,7 @@ import {
   computeSmartContextAction,
   createInitialCreatureBonds,
   createInitialNpcStates,
+  evaluateBreaststrokePose,
   evaluateTelepathyAnswers,
   findNearbyCheckIn,
   findNearestUncompletedGate,
@@ -391,3 +392,31 @@ test('seasons, romantic cruises, slalom buoys, avatar defaults, and smart contex
   assert.equal(ctxBoard.kind, 'board_boat');
 });
 
+test('breaststroke pose keeps outward forward-hemisphere arms, chest-high pitch, and backward frog-kick knees', () => {
+  const tread = evaluateBreaststrokePose('tread', 0.4, 0);
+  assert.ok(Math.abs(tread.bodyPitchX) < 0.25, 'Treading stays nearly upright');
+  assert.ok(tread.leftArmY > 0 && tread.rightArmY === -tread.leftArmY);
+  assert.ok(tread.leftKneeX <= 0 && tread.rightKneeX <= 0);
+
+  let maxOut = 0;
+  let minKnee = 0;
+  for (let i = 0; i < 40; i++) {
+    const t = i * 0.08;
+    const pose = evaluateBreaststrokePose('swim', t, 4.3);
+    assert.ok(pose.bodyPitchX >= -0.88 && pose.bodyPitchX <= -0.72, 'Swim stays buoyant forward-tilted at collarbone');
+    assert.ok(pose.headPitchX >= 0.68 && pose.headPitchX <= 0.84, 'Head lift stays level looking forward above water');
+    assert.ok(pose.leftArmY >= 0 && pose.leftArmY <= 1.25, 'Left arm sweeps outward in forward hemisphere only');
+    assert.equal(pose.rightArmY, -pose.leftArmY, 'Breaststroke arms stay symmetric');
+    assert.ok(pose.leftArmX >= 0.84 && pose.leftArmX <= 1.54, 'Arms sweep cleanly through waterline ahead of chest');
+    assert.ok(pose.leftKneeX <= 0 && pose.rightKneeX <= 0, 'Knees bend backward anatomically');
+    assert.ok(pose.strokePulse >= 0 && pose.strokePulse <= 1.05);
+    maxOut = Math.max(maxOut, pose.leftArmY);
+    minKnee = Math.min(minKnee, pose.leftKneeX);
+  }
+  assert.ok(maxOut > 0.95, 'Arms sweep visibly wide outward during breaststroke');
+  assert.ok(minKnee < -0.7, 'Frog kick gathers heels back visibly');
+
+  const dive = evaluateBreaststrokePose('dive', 0.9, 3.8);
+  assert.ok(dive.bodyPitchX < -0.82 && dive.bodyPitchX > -1.0);
+  assert.ok(dive.leftKneeX <= 0 && dive.rightKneeX === dive.leftKneeX);
+});
