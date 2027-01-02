@@ -481,9 +481,16 @@ function handleMessage(client: ConnectedClient, raw: string): void {
       const valid = new Set<CoupleActivityKind>([
         'hold_hands',
         'tea_toast',
+        'cook_meal',
+        'nap_together',
         'polaroid',
         'stargaze',
         'slow_dance',
+        'play_music',
+        'scatter_petals',
+        'light_fireworks',
+        'ring_chime',
+        'feed_fish',
       ]);
       if (!valid.has(msg.activity)) return;
       room.activityIds.add(msg.id);

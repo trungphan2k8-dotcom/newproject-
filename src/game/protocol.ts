@@ -1,17 +1,111 @@
 export type TimeMoodId = 'sunset' | 'twilight' | 'night';
 
+export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
+
+export type TraversalMode = 'boat' | 'land' | 'swim' | 'dive';
+
+export type RomanticTripId = 'sunset_cove' | 'bioluminescent_sea';
+
+export type MinigameId = 'slalom' | 'duo_fishing';
+
 export type ReactionKind = 'heart' | 'spark' | 'wave' | 'kiss';
 
 export type CoupleActivityKind =
   | 'hold_hands'
   | 'tea_toast'
+  | 'cook_meal'
+  | 'nap_together'
   | 'polaroid'
   | 'stargaze'
-  | 'slow_dance';
+  | 'slow_dance'
+  | 'play_music'
+  | 'scatter_petals'
+  | 'light_fireworks'
+  | 'ring_chime'
+  | 'feed_fish';
 
 export type TargetFps = 45 | 60 | 120;
 
 export type CoupleRole = 'host' | 'partner' | 'solo';
+
+export type AvatarHairStyle = 'bob' | 'long' | 'bun' | 'short_curl' | 'twin_tails';
+export type AvatarOutfitStyle = 'sailor' | 'kimono' | 'cardigan' | 'sundress' | 'explorer';
+export type AvatarAccessory = 'none' | 'flower_crown' | 'beret' | 'ribbon' | 'scarf' | 'star_pin';
+
+export interface AvatarCustomization {
+  hairStyle: AvatarHairStyle;
+  hairColor: string;
+  outfitStyle: AvatarOutfitStyle;
+  outfitColor: string;
+  accessory: AvatarAccessory;
+  skinTone: string;
+}
+
+export interface JoystickSettings {
+  sizePx: number;
+  opacity: number;
+  deadzone: number;
+}
+
+export type CreatureHabitat = 'land' | 'water' | 'sky';
+
+export interface CreatureBondState {
+  creatureId: string;
+  affinity: number;
+  fedCount: number;
+  petCount: number;
+  unlockedAnim: boolean;
+  isCompanion: boolean;
+  lastGiftAt: number;
+}
+
+export interface NpcState {
+  npcId: string;
+  affinity: number;
+  talkedCount: number;
+  invited: boolean;
+  coopCompleted: boolean;
+  goalProgress: number;
+  memories: string[];
+  pendingPrompt: 'hug' | 'kiss' | null;
+}
+
+export type SmartContextKind =
+  | 'board_boat'
+  | 'disembark'
+  | 'swim'
+  | 'dive'
+  | 'surface'
+  | 'checkin'
+  | 'pet_creature'
+  | 'talk_npc'
+  | 'sleep';
+
+export interface SmartContextAction {
+  kind: SmartContextKind;
+  label: string;
+  targetId?: string;
+  targetName?: string;
+}
+
+export interface AutoSavePayload {
+  version: number;
+  playerName: string;
+  harmonyScore: number;
+  stamina: number;
+  visitedCheckIns: string[];
+  completedGates: string[];
+  storyChoices: Record<string, number>;
+  fishCatches: FishCatchRecord[];
+  lanternsCount: number;
+  moodId: TimeMoodId;
+  seasonId: SeasonId;
+  creatureBonds: Record<string, CreatureBondState>;
+  npcStates: Record<string, NpcState>;
+  avatarCustom: AvatarCustomization;
+  joystickSettings: JoystickSettings;
+  savedAt: number;
+}
 
 export interface PlayerIdentity {
   id: string;

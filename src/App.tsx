@@ -1,47 +1,74 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import {
-  ActivitiesModal,
-  ChapterModal,
+  ChapterMessageCard,
   ChatDrawer,
   FishingWidget,
-  JournalModal,
   LanternModal,
+  NpcDialogueCard,
   PauseModal,
   PolaroidModal,
   RoomModal,
   TelepathyModal,
+  UnifiedHubBox,
   VictoryModal,
+  type HubTab,
 } from './components/GameModals';
 import { TitleOverlay } from './components/TitleOverlay';
 import { CoupleSocketClient } from './game/network';
 import type {
+  AutoSavePayload,
+  AvatarCustomization,
   ChatMessage,
   CoupleActivityKind,
+  CreatureBondState,
   FishCatchRecord,
+  JoystickSettings,
+  MinigameId,
+  NpcState,
   PlayerIdentity,
   ReactionKind,
+  RomanticTripId,
+  SeasonId,
   ServerToClientMessage,
+  SmartContextAction,
   TargetFps,
   TelepathySession,
   TimeMoodId,
+  TraversalMode,
 } from './game/protocol';
 import {
   CHECKIN_SPOTS,
   COUPLE_ACTIVITIES,
+  DEFAULT_AVATAR_CUSTOMIZATION,
+  DEFAULT_JOYSTICK_SETTINGS,
+  LAKE_NPCS,
   LANTERN_GATES,
+  LOVE_CREATURES,
+  ROMANTIC_TRIPS,
+  SEASON_FESTIVALS,
+  SLALOM_BUOYS,
+  STAMINA_MAX,
   STORY_CHAPTERS,
   TELEPATHY_QUESTIONS,
   clampTargetFps,
+  createInitialCreatureBonds,
+  createInitialNpcStates,
   evaluateTelepathyAnswers,
   findNearbyCheckIn,
   findNearestUncompletedGate,
   findRegionForPosition,
+  giveGiftToNpc,
+  interactCreature,
   nextMood,
   nextTargetFps,
+  respondToNpcRomanticPrompt,
   rollCatchFish,
   sanitizeChatMessage,
   sanitizeDisplayName,
+  talkToNpc,
+  type BoatRecipeDef,
+  type CheckInSpot,
 } from './game/rules';
 import {
   LakeSceneEngine,
@@ -56,9 +83,7 @@ type ActiveModal =
   | 'room'
   | 'lantern'
   | 'telepathy'
-  | 'journal'
-  | 'chapter'
-  | 'activities'
+  | 'hub'
   | 'polaroid';
 
 interface FloatingReaction {
@@ -67,12 +92,14 @@ interface FloatingReaction {
   kind: ReactionKind;
 }
 
-const CAMERA_CYCLE: CameraMode[] = ['chase', 'romantic', 'firstPerson', 'aerial'];
+const CAMERA_CYCLE: CameraMode[] = ['firstPerson', 'chase', 'romantic', 'aerial'];
 const REACTION_HOTKEYS: ReactionKind[] = ['heart', 'spark', 'kiss'];
 const FPS_STORAGE_KEY = 'hoanghondoi_fps';
+const MOBILE_STORAGE_KEY = 'hoanghondoi_mobile';
 const CHAT_STORAGE_KEY = 'hoanghondoi_chat';
 const CHECKINS_STORAGE_KEY = 'hoanghondoi_checkins';
 const FISH_STORAGE_KEY = 'hoanghondoi_fish';
+const AUTO_SAVE_KEY = 'hoanghondoi_autosave_v2';
 
 function loadJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -89,13 +116,21 @@ export default function App() {
   const socketRef = useRef<CoupleSocketClient | null>(null);
   const toastTimerRef = useRef<number>(0);
 
+  const initialSaveRef = useRef<AutoSavePayload | null>(null);
+  if (initialSaveRef.current === null) {
+    initialSaveRef.current = loadJsonStorage<AutoSavePayload | null>(AUTO_SAVE_KEY, null);
+  }
+  const savedState = initialSaveRef.current;
+
   const [phase, setPhase] = useState<GamePhase>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('autostart') === '1' ? 'playing' : 'title';
   });
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
-  const [moodId, setMoodId] = useState<TimeMoodId>('sunset');
-  const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
+  const [hubTab, setHubTab] = useState<HubTab>('activities');
+  const [moodId, setMoodId] = useState<TimeMoodId>(() => savedState?.moodId ?? 'sunset');
+  const [seasonId, setSeasonId] = useState<SeasonId>(() => savedState?.seasonId ?? 'spring');
+  const [cameraMode, setCameraMode] = useState<CameraMode>('firstPerson');
   const [targetFps, setTargetFps] = useState<TargetFps>(() => {
     try {
       return clampTargetFps(window.localStorage.getItem(FPS_STORAGE_KEY));
@@ -103,11 +138,55 @@ export default function App() {
       return 60;
     }
   });
+  const [mobileMode, setMobileMode] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(MOBILE_STORAGE_KEY);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+      return window.innerWidth < 768;
+    } catch {
+      return false;
+    }
+  });
   const [liveFps, setLiveFps] = useState<number>(60);
   const [muted, setMuted] = useState(false);
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [dockOpen, setDockOpen] = useState(true);
   const [orbitActive, setOrbitActive] = useState(false);
+  const [isSleeping, setIsSleeping] = useState(false);
+  const [stamina, setStamina] = useState<number>(() => savedState?.stamina ?? STAMINA_MAX);
+  const [traversalMode, setTraversalMode] = useState<TraversalMode>('boat');
+  const [smartContext, setSmartContext] = useState<SmartContextAction>({
+    kind: 'swim',
+    label: 'Xuống nước bơi',
+  });
+  const [autoSteerSpot, setAutoSteerSpot] = useState<CheckInSpot | null>(null);
+
+  const [avatarCustom, setAvatarCustom] = useState<AvatarCustomization>(
+    () => savedState?.avatarCustom ?? DEFAULT_AVATAR_CUSTOMIZATION,
+  );
+  const [joystickSettings, setJoystickSettings] = useState<JoystickSettings>(
+    () => savedState?.joystickSettings ?? DEFAULT_JOYSTICK_SETTINGS,
+  );
+  const [creatureBonds, setCreatureBonds] = useState<Record<string, CreatureBondState>>(() => ({
+    ...createInitialCreatureBonds(),
+    ...(savedState?.creatureBonds ?? {}),
+  }));
+  const [npcStates, setNpcStates] = useState<Record<string, NpcState>>(() => ({
+    ...createInitialNpcStates(),
+    ...(savedState?.npcStates ?? {}),
+  }));
+  const [activeTripId, setActiveTripId] = useState<RomanticTripId | null>(null);
+  const [duoFishingActive, setDuoFishingActive] = useState(false);
+  const [slalomState, setSlalomState] = useState<{
+    active: boolean;
+    passed: number;
+    total: number;
+    startAt: number;
+    elapsedSec: number;
+  } | null>(null);
+  const [focusedCreatureId, setFocusedCreatureId] = useState<string | null>(null);
+  const [activeNpcCard, setActiveNpcCard] = useState<{ npcId: string; reply: string | null } | null>(null);
 
   const [chatOpen, setChatOpen] = useState(false);
   const [unreadChat, setUnreadChat] = useState(0);
@@ -115,28 +194,31 @@ export default function App() {
     loadJsonStorage<ChatMessage[]>(CHAT_STORAGE_KEY, []),
   );
   const [visitedCheckIns, setVisitedCheckIns] = useState<string[]>(() =>
-    loadJsonStorage<string[]>(CHECKINS_STORAGE_KEY, []),
+    savedState?.visitedCheckIns ?? loadJsonStorage<string[]>(CHECKINS_STORAGE_KEY, []),
   );
 
   const [fishingOpen, setFishingOpen] = useState(false);
   const [fishingPhase, setFishingPhase] = useState<FishingVisualState>('idle');
   const [fishCatches, setFishCatches] = useState<FishCatchRecord[]>(() =>
-    loadJsonStorage<FishCatchRecord[]>(FISH_STORAGE_KEY, []),
+    savedState?.fishCatches ?? loadJsonStorage<FishCatchRecord[]>(FISH_STORAGE_KEY, []),
   );
   const [lastCatch, setLastCatch] = useState<FishCatchRecord | null>(null);
   const [polaroidUrl, setPolaroidUrl] = useState('');
+  const gatheredSpotIdsRef = useRef<Set<string>>(new Set());
   const fishingTimerRef = useRef<number>(0);
 
-  const [harmonyScore, setHarmonyScore] = useState(0);
+  const [harmonyScore, setHarmonyScore] = useState<number>(() => savedState?.harmonyScore ?? 0);
   const [syncStreak, setSyncStreak] = useState(0);
-  const [completedGates, setCompletedGates] = useState<string[]>([]);
-  const [storyChoices, setStoryChoices] = useState<Record<string, number>>({});
+  const [completedGates, setCompletedGates] = useState<string[]>(() => savedState?.completedGates ?? []);
+  const [storyChoices, setStoryChoices] = useState<Record<string, number>>(
+    () => savedState?.storyChoices ?? {},
+  );
   const [activeChapterId, setActiveChapterId] = useState<string | null>(null);
-  const [lanternsCount, setLanternsCount] = useState(0);
+  const [lanternsCount, setLanternsCount] = useState<number>(() => savedState?.lanternsCount ?? 0);
   const [boatPos, setBoatPos] = useState({ x: 0, z: 14, heading: 0 });
 
   const [selfId, setSelfId] = useState('solo-player');
-  const [playerName, setPlayerName] = useState('Minh Anh');
+  const [playerName, setPlayerName] = useState(() => savedState?.playerName ?? 'Minh Anh');
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [players, setPlayers] = useState<PlayerIdentity[]>([]);
   const [roomError, setRoomError] = useState<string | null>(null);
@@ -149,6 +231,7 @@ export default function App() {
   const questionIdxRef = useRef(0);
   const victoryPendingRef = useRef(false);
   const victoryShownRef = useRef(false);
+  const exhaustedToastCooldownRef = useRef(0);
 
   const showToast = useCallback((text: string) => {
     setToastText(text);
@@ -180,6 +263,7 @@ export default function App() {
   const stateRef = useRef({
     phase,
     moodId,
+    seasonId,
     cameraMode,
     targetFps,
     muted,
@@ -188,18 +272,30 @@ export default function App() {
     chatOpen,
     fishingOpen,
     fishingPhase,
+    duoFishingActive,
+    stamina,
+    traversalMode,
+    smartContext,
     boatPos,
     roomCode,
     selfId,
     playerName,
     completedGates,
     visitedCheckIns,
+    storyChoices,
+    fishCatches,
+    lanternsCount,
     harmonyScore,
     activeModal,
+    creatureBonds,
+    npcStates,
+    avatarCustom,
+    joystickSettings,
   });
   stateRef.current = {
     phase,
     moodId,
+    seasonId,
     cameraMode,
     targetFps,
     muted,
@@ -208,15 +304,74 @@ export default function App() {
     chatOpen,
     fishingOpen,
     fishingPhase,
+    duoFishingActive,
+    stamina,
+    traversalMode,
+    smartContext,
     boatPos,
     roomCode,
     selfId,
     playerName,
     completedGates,
     visitedCheckIns,
+    storyChoices,
+    fishCatches,
+    lanternsCount,
     harmonyScore,
     activeModal,
+    creatureBonds,
+    npcStates,
+    avatarCustom,
+    joystickSettings,
   };
+
+  // Auto-save progress (sleep, check-in, boat boarding, NPC, creatures, gates, customization)
+  const persistAutoSave = useCallback(() => {
+    if (stateRef.current.roomCode) return;
+    const s = stateRef.current;
+    const payload: AutoSavePayload = {
+      version: 2,
+      playerName: s.playerName,
+      harmonyScore: s.harmonyScore,
+      stamina: Math.round(s.stamina),
+      visitedCheckIns: s.visitedCheckIns,
+      completedGates: s.completedGates,
+      storyChoices: s.storyChoices,
+      fishCatches: s.fishCatches.slice(-50),
+      lanternsCount: s.lanternsCount,
+      moodId: s.moodId,
+      seasonId: s.seasonId,
+      creatureBonds: s.creatureBonds,
+      npcStates: s.npcStates,
+      avatarCustom: s.avatarCustom,
+      joystickSettings: s.joystickSettings,
+      savedAt: Date.now(),
+    };
+    try {
+      window.localStorage.setItem(AUTO_SAVE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    persistAutoSave();
+  }, [
+    harmonyScore,
+    visitedCheckIns,
+    completedGates,
+    storyChoices,
+    lanternsCount,
+    moodId,
+    seasonId,
+    creatureBonds,
+    npcStates,
+    avatarCustom,
+    joystickSettings,
+    isSleeping,
+    traversalMode,
+    persistAutoSave,
+  ]);
 
   // Persist solo-friendly history locally
   useEffect(() => {
@@ -246,6 +401,16 @@ export default function App() {
     }
   }, [fishCatches, roomCode]);
 
+  useEffect(() => {
+    if (!slalomState?.active) return;
+    const id = window.setInterval(() => {
+      setSlalomState((prev) =>
+        prev && prev.active ? { ...prev, elapsedSec: (Date.now() - prev.startAt) / 1000 } : prev,
+      );
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [slalomState?.active]);
+
   const handleSelectFps = useCallback((fps: TargetFps) => {
     const clean = clampTargetFps(fps);
     setTargetFps(clean);
@@ -261,6 +426,269 @@ export default function App() {
   const handleCycleFps = useCallback(() => {
     handleSelectFps(nextTargetFps(stateRef.current.targetFps));
   }, [handleSelectFps]);
+
+  const handleToggleMobileMode = useCallback(() => {
+    setMobileMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(MOBILE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      if (!next) {
+        engineRef.current?.setTouchInput({ forward: 0, turn: 0, boost: false });
+      }
+      showToast(next ? 'Đã bật chế độ điện thoại' : 'Đã chuyển sang chế độ máy tính');
+      return next;
+    });
+  }, [showToast]);
+
+  const openHub = useCallback((tab: HubTab = 'activities') => {
+    setHubTab(tab);
+    setActiveModal('hub');
+  }, []);
+
+  const handleNavigateToSpot = useCallback(
+    (spot: CheckInSpot) => {
+      setAutoSteerSpot(spot);
+      engineRef.current?.setAutoSteerTarget({ x: spot.x, z: spot.z });
+      showToast(`Đang tự lái thuyền tới ${spot.name}`);
+    },
+    [showToast],
+  );
+
+  const handleCancelAutoSteer = useCallback(() => {
+    setAutoSteerSpot(null);
+    engineRef.current?.setAutoSteerTarget(null);
+  }, []);
+
+  const handleTouchInput = useCallback(
+    (input: { forward: number; turn: number; boost?: boolean; dive?: boolean; surface?: boolean }) => {
+      engineRef.current?.setTouchInput(input);
+    },
+    [],
+  );
+
+  const handleSelectSeason = useCallback(
+    (next: SeasonId) => {
+      setSeasonId(next);
+      engineRef.current?.setSeason(next);
+      const def = SEASON_FESTIVALS.find((s) => s.id === next);
+      if (def) {
+        setMoodId(def.preferredMood);
+        engineRef.current?.setMood(def.preferredMood);
+        showToast(`${def.name} · ${def.festivalTitle}`);
+      }
+      engineRef.current?.playReactionChime(1);
+    },
+    [showToast],
+  );
+
+  const handleCycleSeason = useCallback(() => {
+    const order: SeasonId[] = ['spring', 'summer', 'autumn', 'winter'];
+    const idx = order.indexOf(stateRef.current.seasonId);
+    handleSelectSeason(order[(idx + 1) % order.length]);
+  }, [handleSelectSeason]);
+
+  const handleSelectTrip = useCallback(
+    (tripId: RomanticTripId) => {
+      const trip = ROMANTIC_TRIPS.find((t) => t.id === tripId);
+      if (!trip) return;
+      setActiveTripId(trip.id);
+      setMoodId(trip.mood);
+      engineRef.current?.setMood(trip.mood);
+      engineRef.current?.setBioluminescence(trip.bioluminescence);
+      engineRef.current?.requestTraversal('board');
+      engineRef.current?.setAutoSteerTarget({ x: trip.destination.x, z: trip.destination.z });
+      setAutoSteerSpot({
+        id: trip.id,
+        name: trip.destination.name,
+        regionId: 'lotus_bay',
+        regionName: trip.title,
+        x: trip.destination.x,
+        z: trip.destination.z,
+        radius: 10,
+        caption: trip.subtitle,
+        points: trip.rewardPoints,
+        kind: 'sunset_pier',
+      });
+      setHarmonyScore((s) => s + 35);
+      showToast(`Khởi hành: ${trip.title}!`);
+    },
+    [showToast],
+  );
+
+  const handleTraversalAction = useCallback(
+    (target: 'board' | 'disembark' | 'swim' | 'dive' | 'surface' | 'toggle') => {
+      engineRef.current?.requestTraversal(target);
+    },
+    [],
+  );
+
+  const handleMicroExpression = useCallback(
+    (kind: 'yawn' | 'stretch' | 'blush') => {
+      engineRef.current?.triggerMicroExpression(kind);
+      const label = kind === 'yawn' ? 'Ngáp nhẹ' : kind === 'stretch' ? 'Vươn vai thư giãn' : 'Khẽ đỏ mặt';
+      showToast(label);
+    },
+    [showToast],
+  );
+
+  const handleChangeAvatar = useCallback((next: AvatarCustomization) => {
+    setAvatarCustom(next);
+    engineRef.current?.setAvatarCustomization(next);
+  }, []);
+
+  const handleInteractCreature = useCallback(
+    (creatureId: string, action: 'pet' | 'feed', giftId?: string) => {
+      const def = LOVE_CREATURES.find((c) => c.id === creatureId);
+      if (!def) return;
+      const prevBond = stateRef.current.creatureBonds[creatureId] ?? {
+        creatureId,
+        affinity: 10,
+        fedCount: 0,
+        petCount: 0,
+        unlockedAnim: false,
+        isCompanion: false,
+        lastGiftAt: 0,
+      };
+      const res = interactCreature(prevBond, def, action, giftId);
+      setCreatureBonds((prev) => ({ ...prev, [creatureId]: res.nextBond }));
+      setHarmonyScore((s) => s + res.harmonyBonus);
+      engineRef.current?.triggerCreatureReaction(creatureId, res.reactionKind);
+      showToast(res.message);
+    },
+    [showToast],
+  );
+
+  const handleToggleCompanion = useCallback(
+    (creatureId: string) => {
+      const def = LOVE_CREATURES.find((c) => c.id === creatureId);
+      setCreatureBonds((prev) => {
+        const cur = prev[creatureId];
+        const nextComp = !cur?.isCompanion;
+        const updated: Record<string, CreatureBondState> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          updated[k] = { ...v, isCompanion: k === creatureId ? nextComp : false };
+        }
+        engineRef.current?.setCompanionCreature(nextComp ? creatureId : null);
+        if (def) {
+          showToast(
+            nextComp ? `${def.name} sẽ đồng hành cùng hai bạn!` : `${def.name} đã trở về nơi ở.`,
+          );
+        }
+        return updated;
+      });
+    },
+    [showToast],
+  );
+
+  const handleTalkNpc = useCallback(
+    (npcId: string) => {
+      const npc = LAKE_NPCS.find((n) => n.id === npcId);
+      if (!npc) return;
+      const cur = stateRef.current.npcStates[npcId] ?? createInitialNpcStates()[npcId];
+      const res = talkToNpc(cur, npc, {
+        moodId: stateRef.current.moodId,
+        seasonId: stateRef.current.seasonId,
+        stamina: stateRef.current.stamina,
+        fishCount: stateRef.current.fishCatches.length,
+        visitedCount: stateRef.current.visitedCheckIns.length,
+      });
+      setNpcStates((prev) => ({ ...prev, [npcId]: res.nextState }));
+      setHarmonyScore((s) => s + res.harmonyBonus);
+      setActiveNpcCard({ npcId, reply: res.reply });
+      engineRef.current?.triggerNpcWave(npcId);
+      engineRef.current?.playReactionChime(0);
+    },
+    [],
+  );
+
+  const handleGiftNpc = useCallback(
+    (npcId: string, giftId: string) => {
+      const npc = LAKE_NPCS.find((n) => n.id === npcId);
+      if (!npc) return;
+      const cur = stateRef.current.npcStates[npcId] ?? createInitialNpcStates()[npcId];
+      const res = giveGiftToNpc(cur, npc, giftId);
+      setNpcStates((prev) => ({ ...prev, [npcId]: res.nextState }));
+      setHarmonyScore((s) => s + res.harmonyBonus);
+      setActiveNpcCard({ npcId, reply: res.reply });
+      engineRef.current?.triggerNpcWave(npcId);
+      showToast(res.reply);
+    },
+    [showToast],
+  );
+
+  const handleCoopNpc = useCallback(
+    (npcId: string) => {
+      const npc = LAKE_NPCS.find((n) => n.id === npcId);
+      if (!npc) return;
+      setNpcStates((prev) => {
+        const cur = prev[npcId];
+        if (!cur || cur.coopCompleted) return prev;
+        return {
+          ...prev,
+          [npcId]: {
+            ...cur,
+            coopCompleted: true,
+            affinity: Math.min(100, cur.affinity + 18),
+            goalProgress: Math.min(100, cur.goalProgress + 25),
+            memories: [...cur.memories, `Cùng làm: ${npc.coopTaskLabel}`].slice(-6),
+          },
+        };
+      });
+      setHarmonyScore((s) => s + npc.coopReward);
+      engineRef.current?.triggerNpcWave(npcId);
+      engineRef.current?.playChapterUnlock();
+      const reply = `Hoàn thành cùng ${npc.name}: ${npc.coopTaskLabel}! (+${npc.coopReward} Đồng điệu)`;
+      setActiveNpcCard({ npcId, reply });
+      showToast(reply);
+    },
+    [showToast],
+  );
+
+  const handleInviteNpc = useCallback(
+    (npcId: string) => {
+      const npc = LAKE_NPCS.find((n) => n.id === npcId);
+      if (!npc) return;
+      setNpcStates((prev) => {
+        const cur = prev[npcId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [npcId]: {
+            ...cur,
+            invited: true,
+            affinity: Math.min(100, cur.affinity + 6),
+          },
+        };
+      });
+      engineRef.current?.triggerNpcWave(npcId);
+      const reply = `${npc.name} vui vẻ nhận lời mời tham dự tiệc hoa đăng cuối tuần cùng hai bạn!`;
+      setActiveNpcCard({ npcId, reply });
+      showToast(reply);
+    },
+    [showToast],
+  );
+
+  const handleRespondNpcRomance = useCallback(
+    (npcId: string, accept: boolean) => {
+      const npc = LAKE_NPCS.find((n) => n.id === npcId);
+      if (!npc) return;
+      const cur = stateRef.current.npcStates[npcId] ?? createInitialNpcStates()[npcId];
+      const res = respondToNpcRomanticPrompt(cur, npc, accept);
+      setNpcStates((prev) => ({ ...prev, [npcId]: res.nextState }));
+      if (res.harmonyBonus > 0) {
+        setHarmonyScore((s) => s + res.harmonyBonus);
+      }
+      if (accept) {
+        engineRef.current?.triggerMicroExpression('blush');
+      }
+      setActiveNpcCard({ npcId, reply: res.reply });
+      showToast(res.reply);
+    },
+    [showToast],
+  );
 
   const clearFishingTimers = useCallback(() => {
     window.clearTimeout(fishingTimerRef.current);
@@ -297,6 +725,7 @@ export default function App() {
     const pos = stateRef.current.boatPos;
     const region = findRegionForPosition(pos.x, pos.z);
     const { species, weightKg } = rollCatchFish(region.id);
+    const duoBonus = stateRef.current.duoFishingActive ? 40 : 0;
     const record: FishCatchRecord = {
       id: `fish-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       speciesId: species.id,
@@ -306,7 +735,7 @@ export default function App() {
       quote: species.quote,
       caughtBy: stateRef.current.playerName,
       regionName: region.name,
-      points: species.points,
+      points: species.points + duoBonus,
       colorHex: species.colorHex,
       caughtAt: Date.now(),
     };
@@ -321,8 +750,35 @@ export default function App() {
       setFishCatches((prev) => [...prev, record]);
       setHarmonyScore((s) => s + record.points);
     }
-    showToast(`Câu được ${record.speciesName} (${record.weightKg.toFixed(2)} kg) · +${record.points}`);
+    showToast(
+      `Câu được ${record.speciesName} (${record.weightKg.toFixed(2)} kg) · +${record.points}${duoBonus ? ' (Thưởng đôi)' : ''}`,
+    );
   }, [clearFishingTimers, showToast]);
+
+  const handleStartMinigame = useCallback(
+    (id: MinigameId) => {
+      if (id === 'slalom') {
+        engineRef.current?.requestTraversal('board');
+        engineRef.current?.setSlalomActive(true);
+        setSlalomState({
+          active: true,
+          passed: 0,
+          total: SLALOM_BUOYS.length,
+          startAt: Date.now(),
+          elapsedSec: 0,
+        });
+        showToast('Bắt đầu đua thuyền vượt 8 cổng phao vàng!');
+      } else {
+        setDuoFishingActive((prev) => {
+          const next = !prev;
+          if (next) handleStartCast();
+          showToast(next ? 'Đã bật thử thách Câu Cá Đôi (+40 điểm mỗi lần câu)!' : 'Đã tắt Câu Cá Đôi');
+          return next;
+        });
+      }
+    },
+    [handleStartCast, showToast],
+  );
 
   const handleReleaseFish = useCallback(
     (fishId: string) => {
@@ -402,6 +858,10 @@ export default function App() {
   const handleTriggerActivity = useCallback(
     (kind: CoupleActivityKind) => {
       const def = COUPLE_ACTIVITIES.find((a) => a.id === kind);
+      if (kind === 'cook_meal') {
+        openHub('cooking');
+        return;
+      }
       if (kind === 'polaroid') {
         setActiveModal('none');
         window.requestAnimationFrame(() => {
@@ -434,8 +894,37 @@ export default function App() {
         showToast(`${def.title} · +${def.points} Đồng điệu`);
       }
     },
+    [openHub, showToast],
+  );
+
+  const handleCookMeal = useCallback(
+    (recipe: BoatRecipeDef, fishId?: string) => {
+      const bonus = fishId ? 30 : 0;
+      const total = recipe.points + bonus;
+      engineRef.current?.triggerCoupleActivity('cook_meal');
+      setActiveModal('none');
+      if (stateRef.current.roomCode) {
+        socketRef.current?.send({
+          type: 'activity:trigger',
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          activity: 'cook_meal',
+        });
+      } else {
+        setHarmonyScore((s) => s + total);
+      }
+      showToast(`${recipe.name} · ${recipe.aromaNote} (+${total} Đồng điệu)`);
+    },
     [showToast],
   );
+
+  const handleToggleSleep = useCallback(() => {
+    if (isSleeping) {
+      engineRef.current?.setSleeping(false);
+      showToast('Hai bạn đã ngồi dậy đón gió hồ');
+      return;
+    }
+    handleTriggerActivity('nap_together');
+  }, [handleTriggerActivity, isSleeping, showToast]);
 
   const handleCycleMood = useCallback(() => {
     const next = nextMood(stateRef.current.moodId);
@@ -495,14 +984,17 @@ export default function App() {
     setActiveModal('telepathy');
   }, []);
 
-  const closeActiveModal = useCallback(() => {
-    const prev = stateRef.current.activeModal;
-    setActiveModal('none');
-    if (prev === 'chapter' && victoryPendingRef.current && !victoryShownRef.current) {
+  const closeChapterCard = useCallback(() => {
+    setActiveChapterId(null);
+    if (victoryPendingRef.current && !victoryShownRef.current) {
       victoryPendingRef.current = false;
       victoryShownRef.current = true;
       window.setTimeout(() => setPhase('gameover'), 260);
     }
+  }, []);
+
+  const closeActiveModal = useCallback(() => {
+    setActiveModal('none');
   }, []);
 
   const handlePauseToggle = useCallback(() => {
@@ -516,6 +1008,59 @@ export default function App() {
       setPhase('playing');
     }
   }, [closeActiveModal]);
+
+  const handleSmartContextAction = useCallback(() => {
+    const act = stateRef.current.smartContext;
+    if (act.kind === 'talk_npc' && act.targetId) {
+      handleTalkNpc(act.targetId);
+      return;
+    }
+    if (act.kind === 'checkin' && act.targetId) {
+      handleCheckInSpot(act.targetId);
+      return;
+    }
+    if (act.kind === 'pet_creature' && act.targetId) {
+      handleInteractCreature(act.targetId, 'pet');
+      return;
+    }
+    if (act.kind === 'board_boat') {
+      engineRef.current?.requestTraversal('board');
+      return;
+    }
+    if (act.kind === 'disembark') {
+      engineRef.current?.requestTraversal('disembark');
+      return;
+    }
+    if (act.kind === 'swim') {
+      engineRef.current?.requestTraversal('swim');
+      return;
+    }
+    if (act.kind === 'dive') {
+      engineRef.current?.requestTraversal('dive');
+      return;
+    }
+    if (act.kind === 'surface') {
+      engineRef.current?.requestTraversal('surface');
+      return;
+    }
+    handleToggleSleep();
+  }, [handleCheckInSpot, handleInteractCreature, handleTalkNpc, handleToggleSleep]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (stateRef.current.phase !== 'playing' || stateRef.current.activeModal !== 'none') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if (e.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        handleSmartContextAction();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleSmartContextAction]);
 
   const engineCallbacksRef = useRef<EngineCallbacks>({
     onOarStroke: (side, turnDir) => {
@@ -531,14 +1076,125 @@ export default function App() {
     onPositionUpdate: (pos) => {
       setBoatPos(pos);
     },
+    onTraversalChange: (mode) => {
+      setTraversalMode(mode);
+      if (mode === 'boat') persistAutoSave();
+      const labels: Record<TraversalMode, string> = {
+        boat: 'Đã lên thuyền đôi',
+        land: 'Đang dạo bước trên đảo',
+        swim: 'Đang bơi giữa làn nước mát',
+        dive: 'Đang lặn ngắm đáy hồ lung linh',
+      };
+      showToast(labels[mode]);
+    },
+    onStaminaUpdate: (value, exhausted) => {
+      setStamina(value);
+      if (exhausted && Date.now() - exhaustedToastCooldownRef.current > 8000) {
+        exhaustedToastCooldownRef.current = Date.now();
+        showToast('Thể lực đã cạn — nhấn Ngủ / Nghỉ để hồi phục nhanh!');
+      }
+    },
+    onContextUpdate: (action) => {
+      setSmartContext(action);
+    },
+    onSlalomBuoyPassed: (_buoyIndex, completedCount, finished) => {
+      setSlalomState((prev) =>
+        prev
+          ? {
+              ...prev,
+              passed: completedCount,
+              active: !finished,
+              elapsedSec: (Date.now() - prev.startAt) / 1000,
+            }
+          : null,
+      );
+      if (finished) {
+        engineRef.current?.setSlalomActive(false);
+        engineRef.current?.playChapterUnlock();
+        setHarmonyScore((s) => s + 180);
+        showToast('Hoàn thành đường đua 8 phao đôi! · +180 Đồng điệu');
+      } else {
+        engineRef.current?.playReactionChime(1);
+        showToast(`Đã vượt cổng phao ${completedCount}/${SLALOM_BUOYS.length}!`);
+      }
+    },
     onOrbitChange: (active) => {
       setOrbitActive(active);
+    },
+    onSleepChange: (sleeping) => {
+      setIsSleeping(sleeping);
+      if (sleeping) persistAutoSave();
+    },
+    onAutoSteerStop: () => {
+      setAutoSteerSpot(null);
     },
     onFpsUpdate: (fps) => {
       setLiveFps(fps);
     },
     onReelKey: () => {
       handleReelIn();
+    },
+    onWorldInteract: (action, spotId) => {
+      if (action === 'cook') {
+        openHub('cooking');
+      } else if (action === 'sleep') {
+        engineRef.current?.triggerCoupleActivity('nap_together');
+      } else if (action === 'tea') {
+        handleTriggerActivity('tea_toast');
+      } else if (action === 'music') {
+        handleTriggerActivity('play_music');
+      } else if (action === 'chime') {
+        handleTriggerActivity('ring_chime');
+      } else if (action === 'lanternSpark') {
+        setActiveModal('lantern');
+      } else if (action === 'fishing') {
+        if (stateRef.current.fishingPhase === 'bite') {
+          handleReelIn();
+        } else if (stateRef.current.fishingOpen) {
+          handleCloseFishing();
+        } else {
+          handleStartCast();
+        }
+      } else if (action === 'creature' && spotId) {
+        setFocusedCreatureId(spotId);
+        handleInteractCreature(spotId, 'pet');
+      } else if (action === 'npc' && spotId) {
+        handleTalkNpc(spotId);
+      } else if (action === 'sit_bench') {
+        engineRef.current?.playReactionChime(1);
+        setHarmonyScore((s) => s + 15);
+        setStamina((st) => Math.min(STAMINA_MAX, st + 10));
+        showToast('Ngồi ghế gỗ ngắm mặt hồ yên bình cùng nhau (+15 Hòa điệu, +10 Thể lực)');
+      } else if (action === 'swing') {
+        engineRef.current?.triggerSwingBoost(spotId);
+        engineRef.current?.playReactionChime(3);
+        setHarmonyScore((s) => s + 25);
+        setStamina((st) => Math.min(STAMINA_MAX, st + 4));
+        showToast('Đu xích đu ven vịnh đón làn gió mát (+25 Hòa điệu)');
+      } else if (action === 'gather_item') {
+        const key = spotId ?? 'default';
+        if (gatheredSpotIdsRef.current.has(key)) return;
+        gatheredSpotIdsRef.current.add(key);
+        engineRef.current?.markCollectibleGathered(spotId);
+        engineRef.current?.playReactionChime(5);
+        setHarmonyScore((s) => s + 30);
+        setStamina((st) => Math.min(STAMINA_MAX, st + 12));
+        showToast('Đã nhặt kỷ vật ánh ngọc (+30 Hòa điệu, +12 Thể lực)');
+      } else if (action === 'checkin' && spotId) {
+        const spot = CHECKIN_SPOTS.find((s) => s.id === spotId);
+        if (!spot) return;
+        const pos = stateRef.current.boatPos;
+        const dist = Math.hypot(pos.x - spot.x, pos.z - spot.z);
+        if (dist <= spot.radius + 5) {
+          if (stateRef.current.visitedCheckIns.includes(spot.id)) {
+            showToast(`Bạn đã check-in tại ${spot.name}`);
+          } else {
+            handleCheckInSpot(spot.id);
+          }
+        } else {
+          handleNavigateToSpot(spot);
+        }
+      }
     },
     onGateReached: (gate) => {
       let newlyCompleted = false;
@@ -562,7 +1218,6 @@ export default function App() {
       const chapter = STORY_CHAPTERS.find((ch) => ch.gateId === gate.id);
       if (chapter) {
         setActiveChapterId(chapter.id);
-        setActiveModal('chapter');
         showToast(`${chapter.number}: ${chapter.title} · +100 Đồng điệu`);
       } else {
         showToast(`Đã qua ${gate.label} · +100 Đồng điệu`);
@@ -588,10 +1243,20 @@ export default function App() {
         else setFishingOpen(true);
       }
       if (action === 'activities') {
-        setActiveModal((m) => (m === 'activities' ? 'none' : 'activities'));
+        if (stateRef.current.activeModal === 'hub') {
+          setActiveModal('none');
+        } else {
+          setHubTab('activities');
+          setActiveModal('hub');
+        }
       }
       if (action === 'journal') {
-        setActiveModal((m) => (m === 'journal' ? 'none' : 'journal'));
+        if (stateRef.current.activeModal === 'hub') {
+          setActiveModal('none');
+        } else {
+          setHubTab('journal');
+          setActiveModal('hub');
+        }
       }
     },
     onReactionHotkey: (idx) => {
@@ -610,7 +1275,14 @@ export default function App() {
     const engine = new LakeSceneEngine(mount, engineCallbacksRef);
     engine.setTargetFps(stateRef.current.targetFps);
     engine.setMode(stateRef.current.phase);
+    engine.setMood(stateRef.current.moodId);
+    engine.setSeason(stateRef.current.seasonId);
+    engine.setAvatarCustomization(stateRef.current.avatarCustom);
+    engine.setStamina(stateRef.current.stamina);
+    const companionId = Object.values(stateRef.current.creatureBonds).find((b) => b.isCompanion)?.creatureId ?? null;
+    if (companionId) engine.setCompanionCreature(companionId);
     stateRef.current.visitedCheckIns.forEach((id) => engine.markCheckInVisited(id));
+    stateRef.current.completedGates.forEach((gid) => engine.markGateCompleted(gid));
     engineRef.current = engine;
     return () => {
       clearFishingTimers();
@@ -707,12 +1379,8 @@ export default function App() {
           setCompletedGates(msg.completedGates);
           engineRef.current?.markGateCompleted(msg.gateId);
           if (msg.completedGates.length >= LANTERN_GATES.length && !victoryShownRef.current) {
-            if (stateRef.current.activeModal === 'chapter') {
-              victoryPendingRef.current = true;
-            } else {
-              victoryShownRef.current = true;
-              window.setTimeout(() => setPhase('gameover'), 500);
-            }
+            victoryShownRef.current = true;
+            window.setTimeout(() => setPhase('gameover'), 500);
           }
           break;
 
@@ -988,12 +1656,16 @@ export default function App() {
           muted={muted}
           musicEnabled={musicEnabled}
           dockOpen={dockOpen}
+          mobileMode={mobileMode}
           fishingActive={fishingOpen}
+          fishingPhase={fishingPhase}
+          isSleeping={isSleeping}
           chatOpen={chatOpen}
           unreadChat={unreadChat}
           orbitActive={orbitActive}
           visitedCheckIns={visitedCheckIns}
           nearbyCheckIn={nearbyCheckIn}
+          autoSteerSpotName={autoSteerSpot?.name ?? null}
           toastText={toastText}
           reactions={reactions}
           copiedRoom={copiedRoom}
@@ -1005,25 +1677,64 @@ export default function App() {
           onToggleMusic={handleToggleMusic}
           onCycleMood={handleCycleMood}
           onCycleFps={handleCycleFps}
+          onToggleMobileMode={handleToggleMobileMode}
           onPause={() => setPhase('paused')}
           onToggleDock={() => setDockOpen((d) => !d)}
           onToggleChat={handleToggleChat}
           onCheckIn={handleCheckInSpot}
+          onCancelAutoSteer={handleCancelAutoSteer}
           onResetOrbit={handleResetOrbit}
+          onOpenHub={openHub}
           onOpenLantern={() => setActiveModal('lantern')}
           onOpenFishing={() => {
             if (fishingOpen) handleCloseFishing();
             else setFishingOpen(true);
           }}
-          onOpenActivities={() => setActiveModal('activities')}
-          onOpenTelepathy={openTelepathy}
-          onOpenJournal={() => setActiveModal('journal')}
+          onReel={handleReelIn}
+          onToggleSleep={handleToggleSleep}
           onOpenRoom={() => {
             setRoomError(null);
             setActiveModal('room');
           }}
           onCycleCamera={handleCycleCamera}
+          onTakePhoto={() => handleTriggerActivity('polaroid')}
           onSendReaction={handleSendReaction}
+          onTouchInput={handleTouchInput}
+          stamina={stamina}
+          traversalMode={traversalMode}
+          smartContext={smartContext}
+          seasonId={seasonId}
+          joystickSettings={joystickSettings}
+          activeTripTitle={ROMANTIC_TRIPS.find((t) => t.id === activeTripId)?.title ?? null}
+          slalomProgress={slalomState}
+          onSmartContextAction={handleSmartContextAction}
+          onTraversalAction={handleTraversalAction}
+          onCycleSeason={handleCycleSeason}
+        />
+      )}
+
+      {/* Non-blocking left-side story chapter message card */}
+      {phase === 'playing' && activeChapter && activeModal === 'none' && (
+        <ChapterMessageCard
+          chapter={activeChapter}
+          selectedChoice={storyChoices[activeChapter.id]}
+          onChoose={(idx) => handleSelectStoryChoice(activeChapter.id, idx)}
+          onClose={closeChapterCard}
+        />
+      )}
+
+      {/* Non-blocking left-side living NPC dialogue card */}
+      {phase === 'playing' && activeNpcCard && !activeChapter && activeModal === 'none' && (
+        <NpcDialogueCard
+          npcId={activeNpcCard.npcId}
+          npcState={npcStates[activeNpcCard.npcId] ?? createInitialNpcStates()[activeNpcCard.npcId]}
+          lastReply={activeNpcCard.reply}
+          onTalk={handleTalkNpc}
+          onGift={handleGiftNpc}
+          onCoop={handleCoopNpc}
+          onInvite={handleInviteNpc}
+          onRespondRomance={handleRespondNpcRomance}
+          onClose={() => setActiveNpcCard(null)}
         />
       )}
 
@@ -1083,32 +1794,64 @@ export default function App() {
         />
       )}
 
-      {activeModal === 'chapter' && activeChapter && (
-        <ChapterModal
-          chapter={activeChapter}
-          selectedChoice={storyChoices[activeChapter.id]}
-          onChoose={(idx) => handleSelectStoryChoice(activeChapter.id, idx)}
-          onClose={closeActiveModal}
-        />
-      )}
-
-      {activeModal === 'journal' && (
-        <JournalModal
+      {activeModal === 'hub' && (
+        <UnifiedHubBox
+          activeTab={hubTab}
+          onChangeTab={setHubTab}
+          boatPos={boatPos}
+          regionName={currentRegion.name}
           completedGates={completedGates}
           visitedCheckIns={visitedCheckIns}
-          boatPos={boatPos}
           storyChoices={storyChoices}
+          isSleeping={isSleeping}
+          fishingPhase={fishingPhase}
+          lastCatch={lastCatch}
+          catches={fishCatches}
+          roomCode={roomCode}
+          seasonId={seasonId}
+          traversalMode={traversalMode}
+          avatarCustom={avatarCustom}
+          joystickSettings={joystickSettings}
+          creatureBonds={creatureBonds}
+          npcStates={npcStates}
+          activeTripId={activeTripId}
+          slalomActive={Boolean(slalomState?.active)}
+          duoFishingActive={duoFishingActive}
+          focusedCreatureId={focusedCreatureId}
+          focusedNpcId={activeNpcCard?.npcId ?? null}
+          onTriggerActivity={handleTriggerActivity}
+          onCook={handleCookMeal}
+          onCast={handleStartCast}
+          onReel={handleReelIn}
+          onCloseFishing={handleCloseFishing}
+          onReleaseFish={handleReleaseFish}
+          onCheckIn={handleCheckInSpot}
+          onNavigateToSpot={handleNavigateToSpot}
           onSelectChapter={(chapterId) => {
             setActiveChapterId(chapterId);
-            setActiveModal('chapter');
+            setActiveModal('none');
           }}
-          onClose={closeActiveModal}
-        />
-      )}
-
-      {activeModal === 'activities' && (
-        <ActivitiesModal
-          onTrigger={handleTriggerActivity}
+          onOpenLantern={() => setActiveModal('lantern')}
+          onOpenTelepathy={openTelepathy}
+          onOpenRoom={() => {
+            setRoomError(null);
+            setActiveModal('room');
+          }}
+          onSelectSeason={handleSelectSeason}
+          onSelectTrip={handleSelectTrip}
+          onTraversalAction={handleTraversalAction}
+          onMicroExpression={handleMicroExpression}
+          onInteractCreature={handleInteractCreature}
+          onToggleCompanion={handleToggleCompanion}
+          onTalkNpc={handleTalkNpc}
+          onGiftNpc={handleGiftNpc}
+          onCoopNpc={handleCoopNpc}
+          onInviteNpc={handleInviteNpc}
+          onRespondNpcRomance={handleRespondNpcRomance}
+          onChangeAvatar={handleChangeAvatar}
+          onChangeJoystick={setJoystickSettings}
+          onResetJoystick={() => setJoystickSettings(DEFAULT_JOYSTICK_SETTINGS)}
+          onStartMinigame={handleStartMinigame}
           onClose={closeActiveModal}
         />
       )}
@@ -1126,6 +1869,8 @@ export default function App() {
         <PauseModal
           targetFps={targetFps}
           liveFps={liveFps}
+          mobileMode={mobileMode}
+          onToggleMobileMode={handleToggleMobileMode}
           onSelectFps={handleSelectFps}
           onResume={() => setPhase('playing')}
           onCycleMood={handleCycleMood}

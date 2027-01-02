@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { ISLAND_COLLIDERS, type MoodPreset } from '../game/rules';
+import { ISLAND_COLLIDERS, lakebedHeightAt, type MoodPreset } from '../game/rules';
+
+export { lakebedHeightAt };
 
 export interface SkySystem {
   mesh: THREE.Mesh;
@@ -24,6 +26,8 @@ export interface WaterSystem {
   mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
   applyMood: (mood: MoodPreset, alpha?: number) => void;
+  setBioluminescence: (level: number) => void;
+  setSeasonTint: (hex: string) => void;
   update: (
     time: number,
     boatX: number,
@@ -34,37 +38,6 @@ export interface WaterSystem {
     bobberPulse?: number,
   ) => void;
   dispose: () => void;
-}
-
-/**
- * Deterministic lakebed bathymetry height (negative = depth below y=0 water surface).
- * Shallow & crystal-clear around the starting bay, stone bridge, piers, and island shores.
- */
-export function lakebedHeightAt(x: number, z: number): number {
-  const r = Math.hypot(x, z);
-  // Base gentle bowl: ~ -1.1m near central bay, sloping softly to ~ -2.65m in outer lake
-  const baseDepth = -1.08 - Math.min(1.58, (r / 170) * 1.58);
-
-  // Subtle organic sandbars & ripples
-  const sandWave =
-    Math.sin(x * 0.09 + z * 0.06) * 0.14 +
-    Math.cos(x * 0.05 - z * 0.11) * 0.11;
-
-  // Rise gracefully into bright sandy shallows near islands, piers, and bridge abutments
-  let minShoreDist = 999;
-  for (let i = 0; i < ISLAND_COLLIDERS.length; i++) {
-    const col = ISLAND_COLLIDERS[i];
-    const d = Math.hypot(x - col.x, z - col.z) - col.radius;
-    if (d < minShoreDist) minShoreDist = d;
-  }
-
-  let shoreLift = 0;
-  if (minShoreDist < 12) {
-    const t = Math.max(0, Math.min(1, 1 - minShoreDist / 12));
-    shoreLift = t * t * 0.92;
-  }
-
-  return Math.min(-0.22, Math.max(-2.95, baseDepth + sandWave + shoreLift));
 }
 
 const SHARED_SKY_CLOUD_GLSL = `
@@ -459,13 +432,13 @@ const LAKEBED_FRAGMENT = `
       cJade * 0.62 + cPink * 0.24
     );
 
-    float depthFade = exp(-vDepth * 0.42);
+    float depthFade = exp(-vDepth * 0.19);
     bedCol += causticRgb * depthFade * uCausticStrength;
 
-    // Water-column turquoise/jade absorption based on depth
-    float absorb = clamp(1.0 - exp(-vDepth * 0.36), 0.0, 0.78);
-    vec3 waterTint = mix(uShallowTint, uDeepTint, clamp(vDepth / 2.8, 0.0, 1.0));
-    bedCol = mix(bedCol, waterTint, absorb * 0.54);
+    // Water-column turquoise/jade absorption based on deeper clear depth
+    float absorb = clamp(1.0 - exp(-vDepth * 0.18), 0.0, 0.72);
+    vec3 waterTint = mix(uShallowTint, uDeepTint, clamp(vDepth / 5.0, 0.0, 1.0));
+    bedCol = mix(bedCol, waterTint, absorb * 0.48);
 
     // Distance atmospheric fog
     float camDist = length(cameraPosition - vWorldPos);
@@ -500,7 +473,7 @@ export function createLakebedSystem(initialMood: MoodPreset, isSoftwareGl: boole
       uFogColor: { value: new THREE.Color(initialMood.fogColor) },
       uFogDensity: { value: initialMood.fogDensity },
       uBoatPos: { value: new THREE.Vector3(0, 0, 14) },
-      uCausticStrength: { value: initialMood.id === 'sunset' ? 0.62 : initialMood.id === 'twilight' ? 0.34 : 0.18 },
+      uCausticStrength: { value: initialMood.id === 'sunset' ? 0.72 : initialMood.id === 'twilight' ? 0.38 : 0.22 },
     },
     vertexShader: LAKEBED_VERTEX,
     fragmentShader: LAKEBED_FRAGMENT,
@@ -554,8 +527,8 @@ export function createLakebedSystem(initialMood: MoodPreset, isSoftwareGl: boole
         `
         #include <emissivemap_fragment>
         float pc = pebbleCaustic(vPebbleWorld.xz, uCausticTime);
-        float pd = exp(-max(0.0, -vPebbleWorld.y) * 0.42);
-        totalEmissiveRadiance += mix(vec3(0.45, 0.9, 0.85), uCausticSun, 0.55) * pc * pd * uCausticStr * 0.72;
+        float pd = exp(-max(0.0, -vPebbleWorld.y) * 0.19);
+        totalEmissiveRadiance += mix(vec3(0.45, 0.9, 0.85), uCausticSun, 0.55) * pc * pd * uCausticStr * 0.78;
         `,
       );
   };
@@ -633,7 +606,7 @@ export function createLakebedSystem(initialMood: MoodPreset, isSoftwareGl: boole
         mood.fogDensity,
         alpha,
       );
-      const targetCaustic = mood.id === 'sunset' ? 0.62 : mood.id === 'twilight' ? 0.34 : 0.18;
+      const targetCaustic = mood.id === 'sunset' ? 0.72 : mood.id === 'twilight' ? 0.38 : 0.22;
       material.uniforms.uCausticStrength.value = THREE.MathUtils.lerp(
         material.uniforms.uCausticStrength.value,
         targetCaustic,
@@ -706,6 +679,8 @@ const WATER_FRAGMENT = `
   uniform vec3 uFogColor;
   uniform float uFogDensity;
   uniform float uStarVisibility;
+  uniform float uBioluminescence;
+  uniform vec3 uSeasonTint;
   uniform vec3 uBoatPos;
   uniform float uBoatSpeed;
   uniform vec3 uBobberPos;
@@ -807,24 +782,39 @@ const WATER_FRAGMENT = `
       1.0
     );
 
-    // Turquoise-jade crystal water tint
-    float shallowMask = smoothstep(56.0, 6.0, length(p)) * 0.52 + (1.0 - smoothstep(0.0, 6.5, shoreDist)) * 0.65;
+    // Poetic turquoise-jade + soft rose-lavender watercolor blend
+    float shallowMask = smoothstep(68.0, 7.0, length(p)) * 0.48 + (1.0 - smoothstep(0.0, 7.0, shoreDist)) * 0.65;
     vec3 waterBase = mix(uDeepColor, uShallowColor, clamp(shallowMask, 0.0, 1.0));
+    float pastelRibbon = vnoise(p * 0.045 + vec2(uTime * 0.025, -uTime * 0.018));
+    vec3 romanticSheen = mix(vec3(0.95, 0.74, 0.84), vec3(0.75, 0.69, 0.92), pastelRibbon);
+    waterBase = mix(waterBase, romanticSheen, 0.17 * (1.0 - uStarVisibility * 0.55));
 
-    // Subsurface turquoise-gold backlit crest scatter
+    // Subsurface turquoise-gold & rose-pink backlit crest scatter
     vec3 sunDir = normalize(uSunDir);
-    float sss = pow(max(dot(viewDir, -sunDir + normal * 0.45), 0.0), 4.0) * clamp(vWaveHeight * 8.0 + 0.35, 0.0, 1.0);
-    waterBase += mix(vec3(0.18, 0.55, 0.52), uSunColor * 0.42, 0.42) * sss * 0.42;
+    float sss = pow(max(dot(viewDir, -sunDir + normal * 0.45), 0.0), 3.6) * clamp(vWaveHeight * 8.0 + 0.38, 0.0, 1.0);
+    waterBase += mix(vec3(0.24, 0.62, 0.60), mix(uSunColor, vec3(0.98, 0.72, 0.82), 0.35), 0.48) * sss * 0.48;
 
-    vec3 col = mix(waterBase, skyRefl, fresnel);
+    vec3 col = mix(waterBase, skyRefl, clamp(fresnel * 1.06, 0.06, 0.84));
 
-    // Shimmering sunlight sparkle across gentle ripples
+    // Shimmering sunlight sparkle & dreamy poetic bokeh glints across gentle ripples
     vec3 halfVec = normalize(sunDir + viewDir);
     float ndh = max(dot(normal, halfVec), 0.0);
-    float specBroad = pow(ndh, 42.0) * 0.18;
-    float specTight = pow(ndh, 220.0) * 0.78;
-    float specSpark = pow(ndh, 850.0) * 2.4;
-    col += uSunColor * (specBroad + specTight + specSpark);
+    float specBroad = pow(ndh, 36.0) * 0.22;
+    float specTight = pow(ndh, 190.0) * 0.84;
+    float specSpark = pow(ndh, 760.0) * 2.5;
+    col += mix(uSunColor, vec3(1.0, 0.84, 0.89), 0.24) * (specBroad + specTight + specSpark);
+
+    // Soft floating diamond twinkle bokeh along sunlit water path
+    float glintMask = smoothstep(0.58, 0.94, max(dot(-viewDir.xz, sunDir.xz), 0.0) * 0.5 + 0.5);
+    vec2 glintGrid = p * 1.35 + vec2(uTime * 0.14, -uTime * 0.11);
+    float glintNoise = hash21(floor(glintGrid));
+    if (glintNoise > 0.965) {
+      float twinkle = pow(0.5 + 0.5 * sin(uTime * 3.1 + glintNoise * 75.0), 5.0);
+      float bokehDist = length(fract(glintGrid) - 0.5);
+      float diamond = smoothstep(0.32, 0.04, bokehDist);
+      vec3 sparkleCol = glintNoise > 0.984 ? vec3(1.0, 0.86, 0.92) : uSunColor;
+      col += sparkleCol * twinkle * diamond * glintMask * (0.48 + (1.0 - uStarVisibility) * 0.42);
+    }
 
     // Shimmering lantern bokeh reflections across sanctuary landmarks
     vec3 warmth = vec3(1.0, 0.76, 0.42);
@@ -856,15 +846,28 @@ const WATER_FRAGMENT = `
       col = mix(col, vec3(0.96, 0.94, 0.9), bobRing * uBobberPulse * 0.42);
     }
 
+    // Enchanted bioluminescent sea trail around boat wake, shoreline ripples & twinkling plankton
+    if (uBioluminescence > 0.01) {
+      float bioNoise = vnoise(p * 0.42 + vec2(uTime * 0.24, -uTime * 0.19));
+      float bioWake = exp(-distBoat * 0.18) * (0.42 + 0.58 * abs(wakeWave)) * (0.45 + clamp(uBoatSpeed * 0.3, 0.0, 0.9));
+      float bioShore = shoreFoam * (0.65 + 0.35 * sin(uTime * 2.2 + bioNoise * 6.0));
+      float bioSpark = smoothstep(0.72, 0.96, bioNoise) * (0.4 + 0.6 * sin(uTime * 3.5 + p.x * 0.7));
+      vec3 bioCyan = mix(vec3(0.12, 0.88, 0.96), vec3(0.35, 0.65, 1.0), bioNoise);
+      col += bioCyan * (bioWake * 1.25 + bioShore * 0.75 + bioSpark * 0.36) * uBioluminescence;
+    }
+
+    // Subtle seasonal hue tint
+    col = mix(col, col * uSeasonTint, 0.22);
+
     // Distance atmospheric mist
     float camDist = length(cameraPosition - vWorldPos);
     float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
     col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
-    // Crystal-clear transparency when looking down, gracefully opaque toward the horizon & specular highlights
+    // Crystal-clear transparency when looking down into deep lakebed, silky reflective mirror toward horizon
     float specAlpha = clamp((specBroad + specTight) * 0.55 + shoreFoam * 0.25, 0.0, 0.55);
-    float baseAlpha = mix(0.20, 0.86, fresnel);
-    float alpha = clamp(max(baseAlpha, fogFactor * 0.94) + specAlpha * 0.35, 0.18, 0.96);
+    float baseAlpha = mix(0.15, 0.84, fresnel);
+    float alpha = clamp(max(baseAlpha, fogFactor * 0.94) + specAlpha * 0.35, 0.15, 0.96);
 
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
@@ -919,6 +922,8 @@ export function createWaterSystem(initialMood: MoodPreset, skyPhotoTex: THREE.Te
       uFogColor: { value: new THREE.Color(initialMood.fogColor) },
       uFogDensity: { value: initialMood.fogDensity },
       uStarVisibility: { value: initialMood.starVisibility },
+      uBioluminescence: { value: 0.0 },
+      uSeasonTint: { value: new THREE.Color('#ffffff') },
       uBoatPos: { value: new THREE.Vector3(0, 0, 14) },
       uBoatSpeed: { value: 0 },
       uBobberPos: { value: new THREE.Vector3(0, 0, 0) },
@@ -945,6 +950,12 @@ export function createWaterSystem(initialMood: MoodPreset, skyPhotoTex: THREE.Te
   return {
     mesh,
     material,
+    setBioluminescence: (level: number) => {
+      material.uniforms.uBioluminescence.value = Math.max(0, Math.min(1, level));
+    },
+    setSeasonTint: (hex: string) => {
+      material.uniforms.uSeasonTint.value.set(hex);
+    },
     applyMood: (mood: MoodPreset, alpha = 1) => {
       tDeep.set(mood.waterDeep);
       tShallow.set(mood.waterShallow);

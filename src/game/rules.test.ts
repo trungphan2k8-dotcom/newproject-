@@ -3,31 +3,55 @@ import assert from 'node:assert/strict';
 import {
   CHECKIN_SPOTS,
   COUPLE_ACTIVITIES,
+  DEFAULT_AVATAR_CUSTOMIZATION,
+  DEFAULT_JOYSTICK_SETTINGS,
   FISH_SPECIES,
   FPS_OPTIONS,
+  GIFT_ITEMS,
+  ISLAND_COLLIDERS,
+  LAKE_NPCS,
   LANTERN_GATES,
+  LOVE_CREATURES,
   QUICK_CHAT_PHRASES,
+  ROMANTIC_TRIPS,
+  SEASON_FESTIVALS,
+  SLALOM_BUOYS,
+  STAMINA_MAX,
   STORY_CHAPTERS,
   TELEPATHY_QUESTIONS,
   WORLD_RADIUS,
+  applyJoystickDeadzone,
   calculateStrokeScore,
+  clampCameraSafeY,
+  clampJoystickSettings,
   clampTargetFps,
+  computeSmartContextAction,
+  createInitialCreatureBonds,
+  createInitialNpcStates,
   evaluateTelepathyAnswers,
   findNearbyCheckIn,
   findNearestUncompletedGate,
   findReachedGate,
   findRegionForPosition,
   generateRoomCode,
+  giveGiftToNpc,
+  interactCreature,
   isSyncStroke,
   isValidRoomCode,
+  islandWalkHeightAt,
+  lakebedHeightAt,
   nextMood,
   nextTargetFps,
   normalizeRoomCode,
   resolveBoatStep,
+  resolveCharacterStep,
+  respondToNpcRomanticPrompt,
   rollCatchFish,
   sanitizeChatMessage,
   sanitizeDisplayName,
   sanitizeWishMessage,
+  stepStamina,
+  talkToNpc,
 } from './rules';
 
 test('room code normalization and validation', () => {
@@ -136,9 +160,12 @@ test('expanded archipelago, 10-chapter story, region lookup, and nearest gate be
   assert.equal(noneLeft, null);
 });
 
-test('fishing species, couple activities, and FPS target helpers', () => {
+test('fishing species, couple activities, boat recipes, and FPS target helpers', () => {
   assert.equal(FISH_SPECIES.length, 14);
-  assert.equal(COUPLE_ACTIVITIES.length, 5);
+  for (const sp of FISH_SPECIES) {
+    assert.ok(sp.imageUrl.startsWith('/src/assets/images/fish_'), `Missing imageUrl for ${sp.id}`);
+  }
+  assert.equal(COUPLE_ACTIVITIES.length, 12);
   assert.deepEqual(FPS_OPTIONS, [45, 60, 120]);
 
   assert.equal(clampTargetFps(45), 45);
@@ -162,9 +189,23 @@ test('fishing species, couple activities, and FPS target helpers', () => {
   assert.equal(legendaryCatch.species.id, 'fish-golden-dragon');
 });
 
-test('10 scenic check-in spots and chat sanitization helpers', () => {
-  assert.equal(CHECKIN_SPOTS.length, 10);
+test('50 scenic check-in spots stay clear of island colliders and within world bounds', () => {
+  assert.equal(CHECKIN_SPOTS.length, 50);
   assert.equal(QUICK_CHAT_PHRASES.length, 6);
+
+  const uniqueIds = new Set(CHECKIN_SPOTS.map((s) => s.id));
+  assert.equal(uniqueIds.size, 50, 'All 50 check-in IDs must be unique');
+
+  for (const spot of CHECKIN_SPOTS) {
+    assert.ok(Math.hypot(spot.x, spot.z) < WORLD_RADIUS - 12, `${spot.id} must be well inside world boundary`);
+    for (const col of ISLAND_COLLIDERS) {
+      const dist = Math.hypot(spot.x - col.x, spot.z - col.z);
+      assert.ok(
+        dist > col.radius + 2.5,
+        `${spot.id} (${spot.x}, ${spot.z}) too close (${dist.toFixed(1)}) to collider ${col.id} (r=${col.radius})`,
+      );
+    }
+  }
 
   assert.equal(sanitizeChatMessage('  Thương   bạn nhiều lắm  '), 'Thương bạn nhiều lắm');
   assert.equal(sanitizeChatMessage('x'.repeat(220)).length, 160);
@@ -174,3 +215,179 @@ test('10 scenic check-in spots and chat sanitization helpers', () => {
   assert.equal(found?.spot.id, 'ci-willow-arch');
   assert.equal(findNearbyCheckIn(0, 14), null);
 });
+
+test('glancing boat collision slides smoothly without backward snap-back', () => {
+  const pier = ISLAND_COLLIDERS[0];
+  // Place boat glancing the outer edge at heading toward pier + tangent
+  const start = { x: pier.x + pier.radius + 2.2, z: pier.z + 2.5, heading: 0.7, speed: 5.5, angularVel: 0 };
+  let cur = start;
+  for (let i = 0; i < 6; i++) {
+    const next = resolveBoatStep(cur, { forward: 1, turn: 0 }, 0.03);
+    assert.ok(Number.isFinite(next.x) && Number.isFinite(next.z));
+    const stepMove = Math.hypot(next.x - cur.x, next.z - cur.z);
+    assert.ok(stepMove < 0.8, `Should never snap backward/far on single step: moved ${stepMove}`);
+    cur = next;
+  }
+});
+
+test('joystick deadzone & settings clamping', () => {
+  const inside = applyJoystickDeadzone(0.08, 0.08, 0.14);
+  assert.equal(inside.x, 0);
+  assert.equal(inside.y, 0);
+  assert.equal(inside.magnitude, 0);
+
+  const outside = applyJoystickDeadzone(0.8, 0.0, 0.14);
+  assert.ok(outside.x > 0.5);
+  assert.equal(outside.y, 0);
+
+  const clamped = clampJoystickSettings({ sizePx: 300, opacity: 0.1, deadzone: 0.9 });
+  assert.equal(clamped.sizePx, 168);
+  assert.equal(clamped.opacity, 0.35);
+  assert.equal(clamped.deadzone, 0.32);
+  assert.equal(DEFAULT_JOYSTICK_SETTINGS.deadzone, 0.14);
+});
+
+test('stamina drains during sprint/dive and recovers rapidly when sleeping', () => {
+  let stamina = 60;
+  const sprinted = stepStamina(stamina, { isSleeping: false, isSprinting: true, mode: 'land', isMoving: true, dt: 0.1 });
+  assert.ok(sprinted.stamina < stamina);
+
+  const rested = stepStamina(sprinted.stamina, { isSleeping: true, isSprinting: false, mode: 'boat', isMoving: false, dt: 0.1 });
+  assert.ok(rested.stamina > sprinted.stamina);
+  assert.ok(rested.stamina <= STAMINA_MAX);
+});
+
+test('character traversal transitions land <-> swim <-> dive safely without fall-through', () => {
+  const spot = CHECKIN_SPOTS[0];
+  const onDock = resolveCharacterStep(
+    { x: spot.x, y: islandWalkHeightAt(spot.x, spot.z), z: spot.z, heading: 0, mode: 'land', speed: 0 },
+    { moveX: 0, moveZ: 0 },
+    0.04,
+  );
+  assert.equal(onDock.mode, 'land');
+  assert.ok(onDock.y > 0.2);
+
+  // In deep bay water, pressing dive descends and clamps safely above lakebed
+  let diver = { x: 0, y: -0.08, z: 30, heading: 0, mode: 'swim' as const, speed: 0 };
+  let stepped = resolveCharacterStep(diver, { moveX: 0, moveZ: 0, dive: true }, 0.04);
+  assert.equal(stepped.mode, 'dive');
+
+  for (let i = 0; i < 60; i++) {
+    stepped = resolveCharacterStep(stepped, { moveX: 0, moveZ: 0, dive: true }, 0.05);
+  }
+  const bed = lakebedHeightAt(stepped.x, stepped.z);
+  assert.ok(stepped.y >= bed + 0.41, 'Diver must never fall below lakebed floor');
+
+  // Swimming toward shallow shelf should auto-transition into wading land mode
+  let shallowFound = false;
+  for (let d = 1; d <= 16; d += 0.4) {
+    const sx = spot.x + d;
+    const sz = spot.z;
+    const fy = islandWalkHeightAt(sx, sz);
+    if (fy >= -0.45 && fy < 0.06) {
+      const waded = resolveCharacterStep(
+        { x: sx, y: -0.26, z: sz, heading: 0, mode: 'swim', speed: 0 },
+        { moveX: 0, moveZ: 0 },
+        0.04,
+      );
+      assert.equal(waded.mode, 'land');
+      assert.equal(waded.wading, true);
+      shallowFound = true;
+      break;
+    }
+  }
+  assert.ok(shallowFound, 'Should locate a shallow-water shelf around check-in islet for wading check');
+
+  // Camera clamp guarantees camera stays above seabed and island floor
+  const safeCamY = clampCameraSafeY(spot.x, spot.z, -5);
+  assert.ok(safeCamY > islandWalkHeightAt(spot.x, spot.z));
+});
+
+test('80 love creatures (27 land, 27 water, 26 sky) support petting, favorite/dislike gifts & special anim unlock', () => {
+  assert.equal(LOVE_CREATURES.length, 80);
+  assert.equal(LOVE_CREATURES.filter((c) => c.habitat === 'land').length, 27);
+  assert.equal(LOVE_CREATURES.filter((c) => c.habitat === 'water').length, 27);
+  assert.equal(LOVE_CREATURES.filter((c) => c.habitat === 'sky').length, 26);
+  assert.ok(GIFT_ITEMS.length >= 6);
+
+  const bonds = createInitialCreatureBonds();
+  const deer = LOVE_CREATURES[0];
+  let bond = bonds[deer.id];
+
+  const disliked = interactCreature(bond, deer, 'feed', deer.dislikedGiftId);
+  assert.equal(disliked.affinityDelta, 0);
+  assert.equal(disliked.reactionKind, 'dislike');
+
+  const loved = interactCreature(disliked.nextBond, deer, 'feed', deer.favoriteGiftId);
+  assert.equal(loved.affinityDelta, 25);
+  assert.equal(loved.reactionKind, 'love');
+
+  const petted = interactCreature(loved.nextBond, deer, 'pet');
+  assert.equal(petted.nextBond.unlockedAnim, true);
+  assert.ok(petted.nextBond.affinity >= 40);
+});
+
+test('5 living NPCs remember player actions and NEVER deduct points when romantic prompt is declined', () => {
+  assert.equal(LAKE_NPCS.length, 5);
+  const npc = LAKE_NPCS[0];
+  const initial = createInitialNpcStates()[npc.id];
+
+  const chatted = talkToNpc(initial, npc, {
+    moodId: 'night',
+    seasonId: 'winter',
+    stamina: 25,
+    fishCount: 6,
+    visitedCount: 12,
+  });
+  assert.ok(chatted.nextState.memories.length >= 1);
+  assert.ok(chatted.nextState.affinity > initial.affinity);
+
+  const gifted = giveGiftToNpc(chatted.nextState, npc, npc.favoriteGiftId);
+  assert.equal(gifted.affinityDelta, 22);
+
+  // Trigger a romantic prompt at affinity >= 35
+  const readyForPrompt = { ...gifted.nextState, pendingPrompt: 'hug' as const };
+  const declined = respondToNpcRomanticPrompt(readyForPrompt, npc, false);
+  assert.equal(declined.affinityDelta, 0);
+  assert.equal(declined.harmonyBonus, 0);
+  assert.equal(declined.nextState.affinity, readyForPrompt.affinity, 'Declining MUST NOT lower NPC affinity');
+  assert.equal(declined.nextState.pendingPrompt, null);
+
+  const accepted = respondToNpcRomanticPrompt(readyForPrompt, npc, true);
+  assert.ok(accepted.affinityDelta > 0);
+  assert.ok(accepted.harmonyBonus > 0);
+});
+
+test('seasons, romantic cruises, slalom buoys, avatar defaults, and smart context action resolver', () => {
+  assert.equal(SEASON_FESTIVALS.length, 4);
+  assert.equal(ROMANTIC_TRIPS.length, 2);
+  assert.ok(ROMANTIC_TRIPS.some((t) => t.id === 'bioluminescent_sea' && t.bioluminescence > 0.5));
+  assert.equal(SLALOM_BUOYS.length, 8);
+  assert.ok(DEFAULT_AVATAR_CUSTOMIZATION.hairStyle);
+
+  // Smart context resolves NPC when standing right next to NPC
+  const npc = LAKE_NPCS[0];
+  const ctxNpc = computeSmartContextAction({
+    mode: 'land',
+    playerX: npc.x + 1,
+    playerY: 0.4,
+    playerZ: npc.z + 1,
+    boatX: 0,
+    boatZ: 14,
+    visitedCheckIns: [],
+  });
+  assert.equal(ctxNpc.kind, 'talk_npc');
+
+  // Smart context resolves board_boat when swimming right next to boat
+  const ctxBoard = computeSmartContextAction({
+    mode: 'swim',
+    playerX: 1,
+    playerY: -0.08,
+    playerZ: 15,
+    boatX: 0,
+    boatZ: 14,
+    visitedCheckIns: [],
+  });
+  assert.equal(ctxBoard.kind, 'board_boat');
+});
+

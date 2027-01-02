@@ -1,13 +1,40 @@
 import * as THREE from 'three';
 import {
   CHECKIN_SPOTS,
+  DEFAULT_AVATAR_CUSTOMIZATION,
   ISLAND_COLLIDERS,
   LANTERN_GATES,
+  islandWalkHeightAt,
   type CheckInSpot,
   type GateDefinition,
 } from '../game/rules';
+import {
+  buildLakeNpcs,
+  buildLoveCreatures,
+  buildSlalomBuoys,
+  createChibiPersonRig,
+  type ChibiPersonRig,
+  type LoveCreatureVisual,
+  type NpcVisual,
+  type SlalomBuoyVisual,
+} from './creaturesAndNpcs';
 import type { WorldMaterials } from './materials';
 import { lakebedHeightAt } from './waterAndSky';
+
+export const BOAT_METRICS = {
+  deckFloorY: 0.06,
+  foredeckTopY: 0.64,
+  seatCushionTopY: 0.385,
+  seatZ: 0.24,
+  teaTableTopY: 0.34,
+  galleyTableTopY: 0.38,
+  berthCenterZ: 1.23,
+  berthPlatformTopY: 0.34,
+  berthMattressTopY: 0.43,
+  berthQuiltTopY: 0.472,
+  berthPillowTopY: 0.515,
+  berthPillowZ: 1.68,
+};
 
 export interface FishingRig {
   group: THREE.Group;
@@ -15,6 +42,47 @@ export interface FishingRig {
   rodTipLocal: THREE.Vector3;
   bobber: THREE.Mesh;
   line: THREE.Line;
+}
+
+export interface CookingRig {
+  group: THREE.Group;
+  emberMesh: THREE.Mesh;
+  emberLight: THREE.PointLight;
+  pot: THREE.Mesh;
+  steamPuffs: THREE.Sprite[];
+}
+
+export interface SleepingBerthRig {
+  group: THREE.Group;
+  canopyLight: THREE.PointLight;
+  glowSprite: THREE.Sprite;
+  curtains: THREE.Mesh[];
+}
+
+export interface BaitFishRig {
+  group: THREE.Group;
+  tailPivot: THREE.Group;
+  dispose: () => void;
+}
+
+export type PersonRig = ChibiPersonRig;
+
+export interface MusicRig {
+  group: THREE.Group;
+  glowSprite: THREE.Sprite;
+}
+
+export interface WishingBellRig {
+  group: THREE.Group;
+  bellPivot: THREE.Group;
+}
+
+export interface WaterPetalVisual {
+  mesh: THREE.Mesh;
+  angle: number;
+  radius: number;
+  speed: number;
+  yOffset: number;
 }
 
 export interface BoatRig {
@@ -27,9 +95,18 @@ export interface BoatRig {
   bowGlowSprite: THREE.Sprite;
   partnerOne: THREE.Group;
   partnerTwo: THREE.Group;
+  partnerOneRig: PersonRig;
+  partnerTwoRig: PersonRig;
   partnerTwoVisibleGroup: THREE.Group;
   fishingRig: FishingRig;
   teaSet: THREE.Group;
+  cookingRig: CookingRig;
+  sleepingBerth: SleepingBerthRig;
+  musicRig: MusicRig;
+  wishingBell: WishingBellRig;
+  waterPetals: THREE.Group;
+  waterPetalItems: WaterPetalVisual[];
+  feedRipples: THREE.Group;
   heartBurst: THREE.Points;
   heartBaseOffsets: Float32Array;
   wakeRings: Array<{ mesh: THREE.Mesh; age: number; maxAge: number; active: boolean }>;
@@ -85,11 +162,15 @@ export interface SwanVisual {
 }
 
 export interface LeapingFishVisual {
-  mesh: THREE.Mesh;
+  group: THREE.Group;
+  tailPivot: THREE.Group;
   baseX: number;
   baseZ: number;
+  heading: number;
   phase: number;
   cycle: number;
+  jumpHeight: number;
+  jumpSpan: number;
 }
 
 export interface SwimmingFishVisual {
@@ -159,8 +240,25 @@ export interface ShootingStarVisual {
   vel: THREE.Vector3;
 }
 
+export interface FireworkBurstVisual {
+  points: THREE.Points;
+  velocities: Float32Array;
+  origin: THREE.Vector3;
+  active: boolean;
+  age: number;
+  duration: number;
+}
+
 export interface WorldHandles {
   boat: BoatRig;
+  roamAvatarRig: ChibiPersonRig;
+  loveCreatures: LoveCreatureVisual[];
+  npcs: NpcVisual[];
+  slalomBuoys: SlalomBuoyVisual[];
+  diveBubbles: THREE.Points;
+  swimRipples: THREE.Mesh[];
+  swimFoam: THREE.Points;
+  heartBirds: { group: THREE.Group; wings: THREE.Object3D[] };
   gates: GateVisual[];
   ambientLanterns: AmbientLantern[];
   lanternLights: THREE.PointLight[];
@@ -176,15 +274,21 @@ export interface WorldHandles {
   swans: SwanVisual[];
   leapingFish: LeapingFishVisual[];
   swimmingFish: SwimmingFishVisual[];
+  baitFish: BaitFishRig;
   ducks: DuckVisual[];
   butterflies: ButterflyVisual[];
   dragonflies: DragonflyVisual[];
   turtles: TurtleVisual[];
   shootingStars: ShootingStarVisual[];
+  fireworks: FireworkBurstVisual[];
+  interactiveObjects: THREE.Object3D[];
   godRays: THREE.Group;
   godRayMaterials: THREE.MeshBasicMaterial[];
   windmillSails: THREE.Group | null;
   checkInBeacons: Array<{ spot: CheckInSpot; ring: THREE.Mesh; baseY: number }>;
+  swings: Array<{ pivot: THREE.Group; spotId: string; phase: number; boostTimer: number }>;
+  collectibles: Array<{ group: THREE.Group; spotId: string; baseY: number; phase: number; collected: boolean }>;
+  shoreBoats: Array<{ group: THREE.Group; phase: number }>;
   swayFoliage: SwayCanopy[];
   dispose: () => void;
 }
@@ -390,318 +494,7 @@ function buildCurvedHullGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Generates a soft, warm, harmonious anime-cinematic painted face texture
- * so character portraits look expressive and gentle from First-Person and Orbit angles.
- */
-function createHarmoniousFaceTexture(style: 'male' | 'female'): THREE.CanvasTexture {
-  const size = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    // Base warm sunlit skin tone with gentle jawline shading
-    const skinGrad = ctx.createRadialGradient(256, 232, 30, 256, 256, 260);
-    skinGrad.addColorStop(0.0, '#f8dfc9');
-    skinGrad.addColorStop(0.62, '#efcfb2');
-    skinGrad.addColorStop(1.0, '#dfa98c');
-    ctx.fillStyle = skinGrad;
-    ctx.fillRect(0, 0, size, size);
 
-    // Subtle soft rose-peach blush on both cheeks
-    const blushColor = style === 'female' ? 'rgba(232, 134, 132, 0.34)' : 'rgba(222, 140, 128, 0.22)';
-    for (const bx of [156, 356]) {
-      const blush = ctx.createRadialGradient(bx, 300, 6, bx, 300, 64);
-      blush.addColorStop(0, blushColor);
-      blush.addColorStop(1, 'rgba(232, 134, 132, 0)');
-      ctx.fillStyle = blush;
-      ctx.beginPath();
-      ctx.ellipse(bx, 300, 62, 42, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Gentle arched eyebrows
-    ctx.strokeStyle = style === 'female' ? '#4a3128' : '#3a2821';
-    ctx.lineWidth = style === 'female' ? 9 : 12;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(132, 200);
-    ctx.quadraticCurveTo(176, style === 'female' ? 176 : 184, 218, 198);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(294, 198);
-    ctx.quadraticCurveTo(336, style === 'female' ? 176 : 184, 380, 200);
-    ctx.stroke();
-
-    // Expressive almond eyes with soft upper lashes, warm amber-brown irises, and dual catchlights
-    for (const ex of [176, 336]) {
-      const eyeW = style === 'female' ? 40 : 35;
-      const eyeH = style === 'female' ? 28 : 22;
-
-      // Soft sclera
-      ctx.fillStyle = '#fbf6f0';
-      ctx.beginPath();
-      ctx.ellipse(ex, 250, eyeW, eyeH, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Warm chestnut iris gradient
-      const irisGrad = ctx.createRadialGradient(ex, 246, 4, ex, 250, eyeH * 0.96);
-      irisGrad.addColorStop(0, '#6e4532');
-      irisGrad.addColorStop(0.55, '#3b241d');
-      irisGrad.addColorStop(1, '#201310');
-      ctx.fillStyle = irisGrad;
-      ctx.beginPath();
-      ctx.ellipse(ex, 250, eyeH * 0.85, eyeH * 0.92, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Pupil
-      ctx.fillStyle = '#140c0a';
-      ctx.beginPath();
-      ctx.arc(ex, 250, eyeH * 0.42, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Dual warm sunset catchlights
-      ctx.fillStyle = '#fff9ef';
-      ctx.beginPath();
-      ctx.arc(ex - 9, 240, style === 'female' ? 7 : 5.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(255, 224, 180, 0.88)';
-      ctx.beginPath();
-      ctx.arc(ex + 8, 259, 3.8, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Crisp curved upper lash line
-      ctx.strokeStyle = '#241612';
-      ctx.lineWidth = style === 'female' ? 11 : 8;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(ex - eyeW - 2, 246);
-      ctx.quadraticCurveTo(ex, 250 - eyeH - 8, ex + eyeW + 2, 246);
-      ctx.stroke();
-
-      // Subtle delicate lower lash shadow
-      ctx.strokeStyle = 'rgba(130, 82, 68, 0.35)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(ex - eyeW * 0.65, 250 + eyeH + 2);
-      ctx.quadraticCurveTo(ex, 250 + eyeH + 7, ex + eyeW * 0.65, 250 + eyeH + 2);
-      ctx.stroke();
-    }
-
-    // Subtle soft nose shadow dot
-    ctx.fillStyle = 'rgba(182, 118, 92, 0.48)';
-    ctx.beginPath();
-    ctx.ellipse(256, 308, 8, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Gentle warm smile with natural lip tint
-    ctx.fillStyle = style === 'female' ? 'rgba(208, 108, 108, 0.42)' : 'rgba(182, 112, 102, 0.25)';
-    ctx.beginPath();
-    ctx.ellipse(256, 360, style === 'female' ? 36 : 32, 11, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = style === 'female' ? '#a64d4e' : '#8d534a';
-    ctx.lineWidth = style === 'female' ? 6.5 : 5.5;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(214, 355);
-    ctx.quadraticCurveTo(256, 381, 298, 355);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createPersonRig(
-  mats: WorldMaterials,
-  coatMat: THREE.Material,
-  scarfMat: THREE.Material,
-  hairStyle: 'long' | 'short',
-  leanX: number,
-): THREE.Group {
-  const group = new THREE.Group();
-
-  const coatProfile = [
-    new THREE.Vector2(0.0, 0.02),
-    new THREE.Vector2(0.24, 0.04),
-    new THREE.Vector2(0.23, 0.16),
-    new THREE.Vector2(0.19, 0.34),
-    new THREE.Vector2(0.175, 0.48),
-    new THREE.Vector2(0.205, 0.61),
-    new THREE.Vector2(0.14, 0.68),
-    new THREE.Vector2(0.065, 0.71),
-    new THREE.Vector2(0.0, 0.71),
-  ];
-  const torsoGeo = new THREE.LatheGeometry(coatProfile, 16);
-  const torso = new THREE.Mesh(torsoGeo, coatMat);
-  torso.scale.set(1.06, 1.0, 0.76);
-  torso.position.set(0, 0.0, 0.02);
-  torso.rotation.z = leanX;
-  torso.castShadow = true;
-  group.add(torso);
-
-  const lapGeo = new THREE.CapsuleGeometry(0.155, 0.19, 6, 12);
-  lapGeo.rotateX(Math.PI / 2);
-  const lap = new THREE.Mesh(lapGeo, coatMat);
-  lap.scale.set(1.32, 0.56, 1.05);
-  lap.position.set(0, 0.1, -0.14);
-  lap.castShadow = true;
-  group.add(lap);
-
-  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.04, 8, 16), scarfMat);
-  scarf.rotation.x = Math.PI / 2 + 0.14;
-  scarf.position.set(-leanX * 0.18, 0.68, 0.01);
-  scarf.scale.set(1.08, 0.94, 0.85);
-  group.add(scarf);
-
-  const shawlRim = new THREE.Mesh(new THREE.TorusGeometry(0.132, 0.025, 6, 14, Math.PI * 1.15), scarfMat);
-  shawlRim.rotation.x = Math.PI / 2 + 0.25;
-  shawlRim.rotation.z = -Math.PI * 0.08;
-  shawlRim.position.set(-leanX * 0.16, 0.64, -0.02);
-  group.add(shawlRim);
-
-  const headGroup = new THREE.Group();
-  headGroup.position.set(-leanX * 0.38, 0.72, 0.015);
-  headGroup.rotation.z = leanX * 1.45;
-  group.add(headGroup);
-
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.056, 0.11, 10), mats.skinWarm);
-  neck.position.set(0, 0.02, 0);
-  headGroup.add(neck);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.114, 20, 18), mats.skinWarm);
-  head.scale.set(0.92, 1.08, 0.98);
-  head.position.set(0, 0.145, 0.0);
-  head.castShadow = true;
-  headGroup.add(head);
-
-  // Expressive harmonious curved face plate oriented strictly forward (-Z) with zero UV distortion
-  const faceTex = createHarmoniousFaceTexture(hairStyle === 'long' ? 'female' : 'male');
-  const faceMat = new THREE.MeshStandardMaterial({
-    map: faceTex,
-    roughness: 0.72,
-    metalness: 0.02,
-  });
-  const faceShell = new THREE.Mesh(
-    new THREE.SphereGeometry(0.1155, 20, 16, Math.PI * 0.25, Math.PI * 0.5, Math.PI * 0.24, Math.PI * 0.5),
-    faceMat,
-  );
-  // Rotate shell so the centered UV patch points directly toward bow (-Z)
-  faceShell.rotation.y = Math.PI;
-  faceShell.scale.set(0.925, 1.08, 0.985);
-  faceShell.position.set(0, 0.145, -0.002);
-  headGroup.add(faceShell);
-
-  // Sculpted delicate nose bridge & warm ears
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.036, 7), mats.skinWarm);
-  nose.rotation.x = -Math.PI * 0.36;
-  nose.position.set(0, 0.132, -0.113);
-  headGroup.add(nose);
-
-  for (const es of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), mats.skinWarm);
-    ear.scale.set(0.48, 1.15, 0.72);
-    ear.position.set(es * 0.104, 0.142, 0.0);
-    headGroup.add(ear);
-  }
-
-  // Soft glossy crown hair cap
-  const hairCap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.123, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62),
-    mats.hairDark,
-  );
-  hairCap.scale.set(0.95, 1.06, 1.03);
-  hairCap.position.set(0, 0.165, 0.018);
-  hairCap.rotation.x = -0.22;
-  headGroup.add(hairCap);
-
-  // Layered side-swept bangs framing forehead harmoniously
-  const bangConfigs = hairStyle === 'long'
-    ? [
-        [-0.055, 0.205, -0.095, 0.032, 0.08, 0.25],
-        [-0.012, 0.212, -0.105, 0.028, 0.075, 0.05],
-        [0.042, 0.208, -0.098, 0.032, 0.08, -0.22],
-      ]
-    : [
-        [-0.048, 0.208, -0.096, 0.034, 0.072, 0.28],
-        [0.008, 0.214, -0.104, 0.036, 0.068, -0.1],
-        [0.055, 0.204, -0.092, 0.032, 0.072, -0.26],
-      ];
-  for (const [bx, by, bz, br, bl, rz] of bangConfigs) {
-    const strand = new THREE.Mesh(new THREE.CapsuleGeometry(br * 0.65, bl * 0.55, 4, 8), mats.hairDark);
-    strand.position.set(bx, by, bz);
-    strand.rotation.set(0.32, 0, rz);
-    headGroup.add(strand);
-  }
-
-  if (hairStyle === 'long') {
-    const hairBackProfile = [
-      new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.102, 0.02),
-      new THREE.Vector2(0.132, 0.12),
-      new THREE.Vector2(0.125, 0.24),
-      new THREE.Vector2(0.112, 0.31),
-      new THREE.Vector2(0.0, 0.34),
-    ];
-    const longHair = new THREE.Mesh(new THREE.LatheGeometry(hairBackProfile, 16), mats.hairDark);
-    longHair.scale.set(1.08, 1.02, 0.58);
-    longHair.position.set(0, -0.14, 0.088);
-    longHair.rotation.x = -0.12;
-    headGroup.add(longHair);
-
-    // Side face-framing locks
-    for (const s of [-1, 1]) {
-      const lock = new THREE.Mesh(new THREE.CapsuleGeometry(0.022, 0.18, 4, 8), mats.hairDark);
-      lock.position.set(s * 0.095, 0.085, -0.045);
-      lock.rotation.z = s * 0.1;
-      headGroup.add(lock);
-    }
-
-    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 10), mats.hairDark);
-    bun.position.set(0, 0.14, 0.135);
-    headGroup.add(bun);
-
-    // Delicate gold-and-sakura hairpin ornament on right side
-    const pin = new THREE.Mesh(new THREE.SphereGeometry(0.019, 8, 8), mats.lotusPetal);
-    pin.position.set(0.072, 0.195, -0.075);
-    headGroup.add(pin);
-    const pinBead = new THREE.Mesh(new THREE.SphereGeometry(0.009, 6, 6), mats.brass);
-    pinBead.position.set(0.072, 0.195, -0.092);
-    headGroup.add(pinBead);
-  } else {
-    const backHair = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 12), mats.hairDark);
-    backHair.scale.set(0.95, 0.88, 0.78);
-    backHair.position.set(0, 0.122, 0.052);
-    headGroup.add(backHair);
-  }
-
-  for (const side of [-1, 1]) {
-    const reachZ = hairStyle === 'short' ? -0.34 : -0.26;
-    const shoulderPos = new THREE.Vector3(side * 0.18 - leanX * 0.2, 0.59, 0.01);
-    const shoulderCap = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 8), coatMat);
-    shoulderCap.position.copy(shoulderPos);
-    shoulderCap.castShadow = true;
-    group.add(shoulderCap);
-
-    const armCurve = new THREE.CatmullRomCurve3([
-      shoulderPos,
-      new THREE.Vector3(side * 0.25, 0.44, -0.07),
-      new THREE.Vector3(side * (hairStyle === 'short' ? 0.28 : 0.14), 0.32, reachZ),
-    ]);
-    const arm = new THREE.Mesh(new THREE.TubeGeometry(armCurve, 10, 0.044, 8, false), coatMat);
-    arm.castShadow = true;
-    group.add(arm);
-
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), mats.skinWarm);
-    hand.position.set(side * (hairStyle === 'short' ? 0.28 : 0.14), 0.32, reachZ);
-    group.add(hand);
-  }
-
-  return group;
-}
 
 function buildFestoonString(
   start: THREE.Vector3,
@@ -838,141 +631,207 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   prowFinial.position.set(0, 1.13, -2.6);
   hullTilt.add(prowFinial);
 
+  // Shared grounded leg helper so every table, bench, and bed frame rests flush on floorboards (y = 0.06)
+  const addGroundedLeg = (parent: THREE.Object3D, x: number, z: number, topY: number, bottomY = 0.06, radius = 0.022) => {
+    const h = Math.max(0.05, topY - bottomY);
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 0.92, h, 8), mats.cedarDark);
+    leg.position.set(x, bottomY + h * 0.5, z);
+    leg.castShadow = true;
+    parent.add(leg);
+  };
+
+  // ========================================================================
+  // ZONE 1: BOW FOREDECK (centered lantern hook flange, bell base, rope coil)
+  // ========================================================================
+  const hookFlange = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.088, 0.032, 10), mats.brass);
+  hookFlange.position.set(0, 0.656, -1.94);
+  hullTilt.add(hookFlange);
+
+  const hookCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.65, -1.94),
+    new THREE.Vector3(0, 1.08, -2.24),
+    new THREE.Vector3(0, 1.28, -2.56),
+    new THREE.Vector3(0, 1.22, -2.78),
+  ]);
+  const hookPole = new THREE.Mesh(new THREE.TubeGeometry(hookCurve, 18, 0.018, 8, false), mats.wroughtIron);
+  hookPole.castShadow = true;
+  hullTilt.add(hookPole);
+
   const ropeCoil = new THREE.Group();
-  ropeCoil.position.set(0.18, 0.65, -1.62);
+  ropeCoil.position.set(0.24, 0.642, -1.58);
   for (let r = 0; r < 3; r++) {
-    const loop = new THREE.Mesh(new THREE.TorusGeometry(0.11 + r * 0.032, 0.018, 6, 18), mats.ropeMat);
+    const loop = new THREE.Mesh(new THREE.TorusGeometry(0.095 + r * 0.026, 0.016, 6, 18), mats.ropeMat);
     loop.rotation.x = Math.PI / 2;
-    loop.position.y = r * 0.012;
+    loop.position.y = 0.016 + r * 0.012;
     ropeCoil.add(loop);
   }
   hullTilt.add(ropeCoil);
 
   for (const side of [-1, 1]) {
-    const cleat = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.055, 0.16), mats.brass);
-    cleat.position.set(side * 0.44, 0.61, -1.72);
+    const cleat = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.052, 0.14), mats.brass);
+    cleat.position.set(side * 0.42, 0.665, -1.72);
     hullTilt.add(cleat);
   }
 
-  const addSeatWithCushion = (z: number, width: number, hasCushion: boolean) => {
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(width, 0.075, 0.44), mats.cedarWood);
-    bench.position.set(0, 0.34, z);
-    bench.castShadow = true;
-    hullTilt.add(bench);
-
-    if (hasCushion) {
-      const cushion = new THREE.Mesh(new THREE.BoxGeometry(width * 0.88, 0.085, 0.39), mats.fabricCream);
-      cushion.position.set(0, 0.405, z);
-      cushion.receiveShadow = true;
-      hullTilt.add(cushion);
-    }
-  };
-
-  addSeatWithCushion(-0.92, 1.24, true);
-  addSeatWithCushion(0.28, 1.72, true);
-  addSeatWithCushion(1.38, 1.48, true);
-
-  // Plush burgundy & cream velvet throw pillows for a cozy luxury sanctuary feel
-  const pillow1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.18, 6, 10), mats.coatBurgundy);
-  pillow1.rotation.z = Math.PI / 2;
-  pillow1.rotation.y = 0.28;
-  pillow1.position.set(-0.48, 0.51, 0.42);
-  hullTilt.add(pillow1);
-
-  const pillow2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.16, 6, 10), mats.coatCamel);
-  pillow2.rotation.z = Math.PI / 2;
-  pillow2.rotation.y = -0.32;
-  pillow2.position.set(0.5, 0.5, 0.42);
-  hullTilt.add(pillow2);
-
-  const blanket = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.34, 6, 10), mats.coatBurgundy);
-  blanket.rotation.z = Math.PI / 2;
-  blanket.rotation.y = 0.22;
-  blanket.scale.set(0.8, 1, 1.25);
-  blanket.position.set(-0.22, 0.48, -0.92);
-  hullTilt.add(blanket);
-
-  const vaseProfile = [
-    new THREE.Vector2(0.0, 0.0),
-    new THREE.Vector2(0.062, 0.0),
-    new THREE.Vector2(0.088, 0.08),
-    new THREE.Vector2(0.076, 0.17),
-    new THREE.Vector2(0.044, 0.23),
-    new THREE.Vector2(0.052, 0.26),
-  ];
-  const vase = new THREE.Mesh(new THREE.LatheGeometry(vaseProfile, 12), mats.fabricCream);
-  vase.position.set(0.29, 0.42, -0.86);
-  hullTilt.add(vase);
-
-  for (let p = 0; p < 5; p++) {
-    const pa = (p / 5) * Math.PI * 2;
-    const petal = new THREE.Mesh(new THREE.SphereGeometry(0.045, 7, 6), mats.lotusPetal);
-    petal.scale.set(0.65, 1.3, 0.35);
-    petal.position.set(0.29 + Math.cos(pa) * 0.035, 0.72, -0.86 + Math.sin(pa) * 0.035);
-    petal.rotation.y = -pa;
-    petal.rotation.x = 0.45;
-    hullTilt.add(petal);
-  }
-
-  const hookCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.09, 0.72, -2.14),
-    new THREE.Vector3(0.11, 1.15, -2.38),
-    new THREE.Vector3(0.04, 1.36, -2.68),
-    new THREE.Vector3(0, 1.28, -2.86),
-  ]);
-  const hookPole = new THREE.Mesh(new THREE.TubeGeometry(hookCurve, 18, 0.019, 8, false), mats.wroughtIron);
-  hookPole.castShadow = true;
-  hullTilt.add(hookPole);
-
+  // Soft warm amber bow lantern (tuned so wood/water never blow out white)
   const bowLanternSwing = new THREE.Group();
-  bowLanternSwing.position.set(0, 1.28, -2.86);
+  bowLanternSwing.position.set(0, 1.22, -2.78);
   hullTilt.add(bowLanternSwing);
 
-  const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.16, 6), mats.brass);
-  chain.position.y = -0.08;
+  const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.15, 6), mats.brass);
+  chain.position.y = -0.075;
   bowLanternSwing.add(chain);
 
-  const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.155, 0.11, 8), mats.wroughtIron);
-  lanternCap.position.y = -0.2;
+  const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.1, 8), mats.wroughtIron);
+  lanternCap.position.y = -0.18;
   bowLanternSwing.add(lanternCap);
 
-  const lanternGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.095, 0.24, 8), mats.lanternGlass);
-  lanternGlass.position.y = -0.37;
+  const lanternGlass = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.10, 0.085, 0.21, 8),
+    new THREE.MeshStandardMaterial({
+      color: '#f2cb8a',
+      emissive: '#e09b4b',
+      emissiveIntensity: 0.68,
+      roughness: 0.42,
+      transparent: true,
+      opacity: 0.88,
+    }),
+  );
+  lanternGlass.position.y = -0.33;
   lanternGlass.renderOrder = 2;
   bowLanternSwing.add(lanternGlass);
 
   for (let m = 0; m < 4; m++) {
     const ma = (m / 4) * Math.PI * 2 + Math.PI / 4;
-    const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.25, 5), mats.wroughtIron);
-    rib.position.set(Math.cos(ma) * 0.105, -0.37, Math.sin(ma) * 0.105);
+    const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.22, 5), mats.wroughtIron);
+    rib.position.set(Math.cos(ma) * 0.092, -0.33, Math.sin(ma) * 0.092);
     bowLanternSwing.add(rib);
   }
 
-  const lanternCore = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), mats.lanternFlame);
-  lanternCore.position.y = -0.39;
+  const lanternCore = new THREE.Mesh(
+    new THREE.SphereGeometry(0.044, 8, 8),
+    new THREE.MeshBasicMaterial({ color: '#ffcf86' }),
+  );
+  lanternCore.position.y = -0.35;
   bowLanternSwing.add(lanternCore);
 
-  const lanternBase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.088, 0.048, 8), mats.wroughtIron);
-  lanternBase.position.y = -0.5;
+  const lanternBase = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.078, 0.044, 8), mats.wroughtIron);
+  lanternBase.position.y = -0.45;
   bowLanternSwing.add(lanternBase);
 
-  const bowLight = new THREE.PointLight(0xffb563, 4.6, 17, 1.55);
-  bowLight.position.set(0, -0.38, 0);
+  const bowLight = new THREE.PointLight(0xf0a858, 2.4, 14, 1.7);
+  bowLight.position.set(0, -0.34, 0);
   bowLanternSwing.add(bowLight);
 
   const bowGlowSprite = new THREE.Sprite(
     new THREE.SpriteMaterial({
       map: mats.softGlowTex,
-      color: 0xffc67d,
+      color: 0xf5b86c,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.42,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     }),
   );
-  bowGlowSprite.scale.set(1.45, 1.45, 1);
-  bowGlowSprite.position.set(0, -0.38, 0);
+  bowGlowSprite.scale.set(1.05, 1.05, 1);
+  bowGlowSprite.position.set(0, -0.34, 0);
   bowLanternSwing.add(bowGlowSprite);
+
+  // ========================================================================
+  // ZONE 2: MIDSHIP ROWING & SIGHTSEEING LOUNGE (grounded bench, low tea table, wall lute cradle)
+  // ========================================================================
+  const rowBench = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.052, 0.4), mats.cedarWood);
+  rowBench.position.set(0, 0.30, 0.24);
+  rowBench.castShadow = true;
+  rowBench.receiveShadow = true;
+  hullTilt.add(rowBench);
+  addGroundedLeg(hullTilt, -0.58, 0.14, 0.275, 0.06, 0.025);
+  addGroundedLeg(hullTilt, 0.58, 0.14, 0.275, 0.06, 0.025);
+  addGroundedLeg(hullTilt, -0.58, 0.34, 0.275, 0.06, 0.025);
+  addGroundedLeg(hullTilt, 0.58, 0.34, 0.275, 0.06, 0.025);
+
+  const rowCushionMat = new THREE.MeshStandardMaterial({ color: '#e6d8c3', roughness: 0.92 });
+  const rowCushion = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.06, 0.36), rowCushionMat);
+  rowCushion.position.set(0, 0.355, 0.24);
+  rowCushion.receiveShadow = true;
+  hullTilt.add(rowCushion);
+
+  // Decorative side throw pillows tucked outside the seated characters' zone (±0.54)
+  const pillow1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.14, 6, 10), mats.coatBurgundy);
+  pillow1.rotation.z = Math.PI / 2;
+  pillow1.rotation.y = 0.28;
+  pillow1.position.set(-0.56, 0.425, 0.30);
+  hullTilt.add(pillow1);
+
+  const pillow2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.14, 6, 10), mats.coatCamel);
+  pillow2.rotation.z = Math.PI / 2;
+  pillow2.rotation.y = -0.32;
+  pillow2.position.set(0.56, 0.425, 0.30);
+  hullTilt.add(pillow2);
+
+  // Forward starboard sightseeing bench (paired beside the port galley corner)
+  const sideBench = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.048, 0.38), mats.cedarWood);
+  sideBench.position.set(0.32, 0.30, -0.82);
+  sideBench.castShadow = true;
+  sideBench.receiveShadow = true;
+  hullTilt.add(sideBench);
+  addGroundedLeg(hullTilt, 0.10, -0.68, 0.276, 0.06, 0.022);
+  addGroundedLeg(hullTilt, 0.54, -0.68, 0.276, 0.06, 0.022);
+  addGroundedLeg(hullTilt, 0.10, -0.96, 0.276, 0.06, 0.022);
+  addGroundedLeg(hullTilt, 0.54, -0.96, 0.276, 0.06, 0.022);
+
+  const sideBenchCushion = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.056, 0.34), rowCushionMat);
+  sideBenchCushion.position.set(0.32, 0.354, -0.82);
+  sideBenchCushion.receiveShadow = true;
+  hullTilt.add(sideBenchCushion);
+
+  const blanket = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.22, 6, 10), mats.coatBurgundy);
+  blanket.rotation.y = Math.PI / 2;
+  blanket.rotation.z = Math.PI / 2;
+  blanket.scale.set(0.82, 1, 1.1);
+  blanket.position.set(0.44, 0.425, -0.86);
+  hullTilt.add(blanket);
+
+  // Low Cedar Tea Table planted flush on deck floorboards (surface top = 0.34)
+  const teaTable = new THREE.Group();
+  teaTable.position.set(0, 0, -0.26);
+  const teaTop = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.036, 0.34), mats.cedarWood);
+  teaTop.position.y = 0.322;
+  teaTop.castShadow = true;
+  teaTop.receiveShadow = true;
+  teaTable.add(teaTop);
+  addGroundedLeg(teaTable, -0.23, -0.13, 0.304, 0.06, 0.02);
+  addGroundedLeg(teaTable, 0.23, -0.13, 0.304, 0.06, 0.02);
+  addGroundedLeg(teaTable, -0.23, 0.13, 0.304, 0.06, 0.02);
+  addGroundedLeg(teaTable, 0.23, 0.13, 0.304, 0.06, 0.02);
+  hullTilt.add(teaTable);
+
+  // Lotus porcelain vase seated flat on forward starboard corner coaster (y = 0.382)
+  const vaseCoaster = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.078, 0.014, 12), mats.cedarDark);
+  vaseCoaster.position.set(0.18, 0.388, -0.74);
+  hullTilt.add(vaseCoaster);
+
+  const vaseProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.044, 0.0),
+    new THREE.Vector2(0.062, 0.056),
+    new THREE.Vector2(0.052, 0.12),
+    new THREE.Vector2(0.030, 0.165),
+    new THREE.Vector2(0.036, 0.185),
+  ];
+  const vase = new THREE.Mesh(new THREE.LatheGeometry(vaseProfile, 12), mats.fabricCream);
+  vase.position.set(0.18, 0.395, -0.74);
+  hullTilt.add(vase);
+
+  for (let p = 0; p < 5; p++) {
+    const pa = (p / 5) * Math.PI * 2;
+    const petal = new THREE.Mesh(new THREE.SphereGeometry(0.034, 7, 6), mats.lotusPetal);
+    petal.scale.set(0.65, 1.3, 0.35);
+    petal.position.set(0.18 + Math.cos(pa) * 0.026, 0.60, -0.74 + Math.sin(pa) * 0.026);
+    petal.rotation.y = -pa;
+    petal.rotation.x = 0.45;
+    hullTilt.add(petal);
+  }
 
   const makeOar = (side: -1 | 1): THREE.Group => {
     const pivot = new THREE.Group();
@@ -1019,46 +878,63 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
   hullTilt.add(leftOarPivot);
   hullTilt.add(rightOarPivot);
 
-  const partnerOne = createPersonRig(mats, mats.coatSlate, mats.coatCamel, 'short', -0.045);
-  partnerOne.position.set(-0.24, 0.36, 0.34);
+  const partnerOneRig = createChibiPersonRig(
+    mats,
+    { ...DEFAULT_AVATAR_CUSTOMIZATION, hairStyle: 'short_curl', outfitColor: '#2a3a4c', accessory: 'scarf' },
+    -0.04,
+  );
+  const partnerOne = partnerOneRig.group;
+  // Torso bottom rests flush on midship cushion top (0.385)
+  partnerOne.position.set(-0.24, 0.385, 0.24);
   hullTilt.add(partnerOne);
 
   const partnerTwoVisibleGroup = new THREE.Group();
-  const partnerTwo = createPersonRig(mats, mats.coatCamel, mats.coatBurgundy, 'long', 0.075);
-  partnerTwo.position.set(0.24, 0.36, 0.36);
+  const partnerTwoRig = createChibiPersonRig(
+    mats,
+    { ...DEFAULT_AVATAR_CUSTOMIZATION, hairStyle: 'long', outfitColor: '#c46f7b', accessory: 'flower_crown' },
+    0.04,
+  );
+  const partnerTwo = partnerTwoRig.group;
+  partnerTwo.position.set(0.24, 0.385, 0.24);
   partnerTwoVisibleGroup.add(partnerTwo);
   partnerTwoVisibleGroup.visible = false;
   hullTilt.add(partnerTwoVisibleGroup);
 
-  // 3D Bamboo Fishing Rig (pivots from starboard side when fishing is active)
+  // Brass Gunwale Fishing Rod Socket mounted solidly to starboard rail (zero floating rod!)
+  const rodHolder = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.044, 0.18, 10), mats.brass);
+  rodHolder.position.set(0.95, 0.56, -0.10);
+  rodHolder.rotation.set(0.32, 0, -0.22);
+  hullTilt.add(rodHolder);
+
+  // 3D Bamboo Fishing Rig (pivots cleanly out of the brass gunwale socket!)
   const fishingGroup = new THREE.Group();
   fishingGroup.visible = false;
   const rodPivot = new THREE.Group();
-  rodPivot.position.set(0.55, 0.72, -0.05);
+  rodPivot.position.set(0.95, 0.62, -0.10);
   rodPivot.rotation.set(0.45, -0.35, -0.2);
 
   const rodCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.42, 0.55, -0.75),
-    new THREE.Vector3(0.75, 0.92, -1.55),
-    new THREE.Vector3(0.95, 1.05, -2.35),
+    new THREE.Vector3(0, -0.06, 0),
+    new THREE.Vector3(0.32, 0.52, -0.75),
+    new THREE.Vector3(0.62, 0.88, -1.55),
+    new THREE.Vector3(0.82, 1.0, -2.35),
   ]);
   const rodMesh = new THREE.Mesh(
-    new THREE.TubeGeometry(rodCurve, 18, 0.022, 6, false),
+    new THREE.TubeGeometry(rodCurve, 18, 0.02, 6, false),
     mats.cedarDark,
   );
   rodMesh.castShadow = true;
   rodPivot.add(rodMesh);
 
-  const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.045, 10), mats.brass);
+  const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.042, 10), mats.brass);
   reel.rotation.z = Math.PI / 2;
-  reel.position.set(0.14, 0.16, -0.28);
+  reel.position.set(0.11, 0.18, -0.28);
   rodPivot.add(reel);
 
   fishingGroup.add(rodPivot);
   hullTilt.add(fishingGroup);
 
-  const rodTipLocal = new THREE.Vector3(0.95, 1.05, -2.35);
+  const rodTipLocal = new THREE.Vector3(0.82, 1.0, -2.35);
 
   // Floating red/cream bobber in world space
   const bobber = new THREE.Mesh(
@@ -1102,43 +978,459 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     line: fishingLine,
   };
 
-  // Cozy Lotus Tea Set on foreground bench (shown during tea_toast activity)
+  // Lotus Tea Set resting flush on the low cedar tea table (y = 0.34)
   const teaSet = new THREE.Group();
-  teaSet.position.set(0, 0.44, -0.35);
-  teaSet.visible = false;
-  const tray = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.03, 0.34), mats.cedarDark);
+  teaSet.position.set(0, 0.34, -0.26);
+  teaSet.visible = true;
+  const tray = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.022, 0.28), mats.cedarDark);
+  tray.position.y = 0.011;
   tray.castShadow = true;
+  tray.receiveShadow = true;
   teaSet.add(tray);
-  const teapot = new THREE.Mesh(
-    new THREE.SphereGeometry(0.085, 10, 8),
-    mats.fabricCream,
-  );
-  teapot.scale.set(1, 0.8, 1);
-  teapot.position.set(0, 0.08, 0);
+
+  const teapot = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), mats.fabricCream);
+  teapot.scale.set(1, 0.78, 1);
+  teapot.position.set(-0.04, 0.074, -0.02);
   teaSet.add(teapot);
-  const potLid = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), mats.brass);
-  potLid.position.set(0, 0.155, 0);
+  const potLid = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 6), mats.brass);
+  potLid.position.set(-0.04, 0.132, -0.02);
   teaSet.add(potLid);
-  const potSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.026, 0.085, 6), mats.fabricCream);
-  potSpout.rotation.z = -0.75;
-  potSpout.position.set(0.095, 0.095, 0);
+  const potSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.022, 0.068, 6), mats.fabricCream);
+  potSpout.rotation.z = -0.78;
+  potSpout.position.set(0.036, 0.082, -0.02);
   teaSet.add(potSpout);
-  [-0.17, 0.17].forEach((cx) => {
-    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.028, 0.055, 10), mats.fabricCream);
-    cup.position.set(cx, 0.045, 0.06);
+
+  // Two ceramic cups resting cleanly inside the tray
+  [-0.145, 0.145].forEach((cx) => {
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.023, 0.044, 10), mats.fabricCream);
+    cup.position.set(cx, 0.044, 0.065);
     teaSet.add(cup);
     const teaLiquid = new THREE.Mesh(
-      new THREE.CircleGeometry(0.032, 10),
-      new THREE.MeshBasicMaterial({ color: '#e6b267' }),
+      new THREE.CircleGeometry(0.025, 10),
+      new THREE.MeshBasicMaterial({ color: '#d49a4e' }),
     );
     teaLiquid.rotation.x = -Math.PI / 2;
-    teaLiquid.position.set(cx, 0.073, 0.06);
+    teaLiquid.position.set(cx, 0.067, 0.065);
     teaSet.add(teaLiquid);
   });
-  const teaLight = new THREE.PointLight(0xffcb78, 1.4, 3.6, 1.6);
-  teaLight.position.set(0, 0.3, 0);
-  teaSet.add(teaLight);
+
+  // Small ceramic honey/tea bottle grounded on tray back corner
+  const teaBottle = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.082, 10), mats.lotusPetal);
+  teaBottle.position.set(0.14, 0.063, -0.06);
+  teaSet.add(teaBottle);
+  const bottleCork = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.02, 8), mats.cedarWood);
+  bottleCork.position.set(0.14, 0.112, -0.06);
+  teaSet.add(bottleCork);
   hullTilt.add(teaSet);
+
+  // ========================================================================
+  // ZONE 3: GALLEY COOKING CORNER (4-legged table, iron-footed brazier, grounded pot+lid, spice bottles & wall-mounted knife rack!)
+  // ========================================================================
+  const cookingGroup = new THREE.Group();
+  cookingGroup.position.set(-0.34, 0, -0.86);
+
+  // Solid 4-legged cedar cooking table seated flush on floorboards (y = 0.06 -> top y = 0.38)
+  const galleyTop = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.036, 0.44), mats.cedarWood);
+  galleyTop.position.y = 0.362;
+  galleyTop.castShadow = true;
+  galleyTop.receiveShadow = true;
+  cookingGroup.add(galleyTop);
+  addGroundedLeg(cookingGroup, -0.23, -0.17, 0.344, 0.06, 0.022);
+  addGroundedLeg(cookingGroup, 0.23, -0.17, 0.344, 0.06, 0.022);
+  addGroundedLeg(cookingGroup, -0.23, 0.17, 0.344, 0.06, 0.022);
+  addGroundedLeg(cookingGroup, 0.23, 0.17, 0.344, 0.06, 0.022);
+
+  // Lower wooden storage shelf connecting galley legs (real structure & gravity!)
+  const galleyShelf = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.024, 0.34), mats.cedarDark);
+  galleyShelf.position.y = 0.17;
+  cookingGroup.add(galleyShelf);
+
+  const stoveMat = new THREE.MeshStandardMaterial({ color: '#453530', roughness: 0.85 });
+  const copperMat = new THREE.MeshStandardMaterial({ color: '#bf7344', roughness: 0.36, metalness: 0.72 });
+  const emberMat = new THREE.MeshStandardMaterial({
+    color: '#e86830',
+    emissive: '#d84a16',
+    emissiveIntensity: 0.42,
+    roughness: 0.72,
+  });
+
+  // Charcoal brazier with 3 wrought-iron feet resting flush on tabletop (y = 0.38)
+  const stoveX = -0.11;
+  const stoveZ = -0.02;
+  for (let f = 0; f < 3; f++) {
+    const fa = (f / 3) * Math.PI * 2;
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.036, 6), mats.wroughtIron);
+    foot.position.set(stoveX + Math.cos(fa) * 0.095, 0.398, stoveZ + Math.sin(fa) * 0.095);
+    cookingGroup.add(foot);
+  }
+  const stoveBody = new THREE.Mesh(new THREE.CylinderGeometry(0.132, 0.145, 0.125, 12), stoveMat);
+  stoveBody.position.set(stoveX, 0.472, stoveZ);
+  stoveBody.castShadow = true;
+  cookingGroup.add(stoveBody);
+
+  const ironGrate = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.012, 6, 14), mats.wroughtIron);
+  ironGrate.rotation.x = Math.PI / 2;
+  ironGrate.position.set(stoveX, 0.538, stoveZ);
+  cookingGroup.add(ironGrate);
+
+  const emberMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.102, 0.028, 10), emberMat);
+  emberMesh.position.set(stoveX, 0.528, stoveZ);
+  cookingGroup.add(emberMesh);
+
+  const emberLight = new THREE.PointLight(0xf07838, 0.34, 2.8, 1.8);
+  emberLight.position.set(stoveX, 0.62, stoveZ);
+  cookingGroup.add(emberLight);
+
+  // Copper cooking pot/pan seated directly ON the iron grate (y = 0.538 + 0.05 = 0.588)
+  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.102, 0.10, 14), copperMat);
+  pot.position.set(stoveX, 0.588, stoveZ);
+  pot.castShadow = true;
+  cookingGroup.add(pot);
+
+  // Pan handle firmly attached to the side of the pot
+  const potHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.015, 0.14, 6), mats.cedarDark);
+  potHandle.rotation.z = Math.PI / 2 - 0.18;
+  potHandle.position.set(0.165, 0.02, 0);
+  pot.add(potHandle);
+
+  // Wooden lid seated DIRECTLY on pot rim (relative y = 0.062, NOT 0.345!)
+  const lid = new THREE.Mesh(new THREE.ConeGeometry(0.122, 0.042, 14), mats.cedarDark);
+  lid.position.y = 0.068;
+  pot.add(lid);
+  const lidKnob = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), mats.brass);
+  lidKnob.position.y = 0.096;
+  pot.add(lidKnob);
+
+  // Wooden cutting board resting FLAT on galley tabletop (y = 0.38 + 0.01 = 0.39)
+  const board = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, 0.16), mats.cedarWood);
+  board.position.set(0.14, 0.39, 0.09);
+  board.rotation.y = 0.12;
+  board.receiveShadow = true;
+  cookingGroup.add(board);
+
+  // Two grounded ceramic seasoning bottles on galley tabletop (y = 0.38)
+  const spiceBottleA = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.09, 10), mats.fabricCream);
+  spiceBottleA.position.set(0.13, 0.425, -0.11);
+  cookingGroup.add(spiceBottleA);
+  const spiceCapA = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.02, 8), mats.cedarDark);
+  spiceCapA.position.set(0.13, 0.478, -0.11);
+  cookingGroup.add(spiceCapA);
+
+  const spiceBottleB = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.072, 10), mats.coatBurgundy);
+  spiceBottleB.position.set(0.205, 0.416, -0.08);
+  cookingGroup.add(spiceBottleB);
+  const spiceCapB = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.018, 8), mats.brass);
+  spiceCapB.position.set(0.205, 0.46, -0.08);
+  cookingGroup.add(spiceCapB);
+
+  // Wall-mounted Knife Rack bolted straight onto the port gunwale inner rail (zero floating knife!)
+  const knifeRack = new THREE.Group();
+  knifeRack.position.set(-0.74, 0.56, -0.84);
+  const rackBack = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.075, 0.24), mats.cedarDark);
+  knifeRack.add(rackBack);
+  const rackBar = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.22, 6), mats.brass);
+  rackBar.rotation.x = Math.PI / 2;
+  rackBar.position.set(0.028, 0.01, 0);
+  knifeRack.add(rackBar);
+  const hookPin = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.028, 6), mats.brass);
+  hookPin.rotation.z = Math.PI / 2;
+  hookPin.position.set(0.04, 0.01, 0.0);
+  knifeRack.add(hookPin);
+  // Chef knife hanging vertically DOWN from the brass hook on the rack
+  const knifeHandle = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.075, 0.026), mats.cedarWood);
+  knifeHandle.position.set(0.046, -0.026, 0.0);
+  knifeRack.add(knifeHandle);
+  const knifeBlade = new THREE.Mesh(
+    new THREE.BoxGeometry(0.006, 0.13, 0.036),
+    new THREE.MeshStandardMaterial({ color: '#d0d5dd', roughness: 0.24, metalness: 0.85 }),
+  );
+  knifeBlade.position.set(0.046, -0.125, 0.004);
+  knifeRack.add(knifeBlade);
+  hullTilt.add(knifeRack);
+
+  const steamPuffs: THREE.Sprite[] = [];
+  for (let i = 0; i < 5; i++) {
+    const sp = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: mats.softGlowTex,
+        color: 0xfff3e6,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      }),
+    );
+    sp.position.set(stoveX, 0.72 + i * 0.12, stoveZ);
+    sp.scale.set(0.18 + i * 0.05, 0.18 + i * 0.05, 1);
+    cookingGroup.add(sp);
+    steamPuffs.push(sp);
+  }
+  hullTilt.add(cookingGroup);
+
+  const cookingRig: CookingRig = {
+    group: cookingGroup,
+    emberMesh,
+    emberLight,
+    pot,
+    steamPuffs,
+  };
+
+  // ========================================================================
+  // ZONE 4: COMPACT STERN SLEEPING BERTH (lowered canopy, grounded frame legs, rich matte linen, gentle amber lamp!)
+  // ========================================================================
+  const berthGroup = new THREE.Group();
+  berthGroup.position.set(0, 0.34, 1.23);
+  berthGroup.userData.interact = 'sleep';
+
+  // Solid wooden bed platform + 4 sturdy corner legs seated flush on hull floorboards (y = 0.06)
+  const bedPlatform = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.06, 1.34), mats.cedarDark);
+  bedPlatform.position.y = -0.03;
+  bedPlatform.castShadow = true;
+  bedPlatform.receiveShadow = true;
+  berthGroup.add(bedPlatform);
+
+  for (const [lx, lz] of [[-0.46, -0.58], [0.46, -0.58], [-0.42, 0.56], [0.42, 0.56]]) {
+    // Platform bottom is at world 0.28, hull floor is 0.06 -> leg length 0.22
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.024, 0.22, 8), mats.cedarDark);
+    leg.position.set(lx, -0.17, lz);
+    leg.castShadow = true;
+    berthGroup.add(leg);
+  }
+
+  // Low wooden headboard & footboard rails giving comfortable full-body clearance
+  const headboard = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.24, 0.04), mats.cedarWood);
+  headboard.position.set(0, 0.12, 0.68);
+  berthGroup.add(headboard);
+  const footboard = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.13, 0.04), mats.cedarWood);
+  footboard.position.set(0, 0.065, -0.68);
+  berthGroup.add(footboard);
+
+  // Matte woven linen materials (roughness 0.92+ so fabric & wood never blow out white!)
+  const mattressMat = new THREE.MeshStandardMaterial({ color: '#ddd0bd', roughness: 0.94, metalness: 0.0 });
+  const quiltMat = new THREE.MeshStandardMaterial({ color: '#9c5664', roughness: 0.92, metalness: 0.0 });
+  const silkCanopyMat = new THREE.MeshStandardMaterial({
+    color: '#e0ccb6',
+    roughness: 0.92,
+    metalness: 0.0,
+    transparent: true,
+    opacity: 0.56,
+    side: THREE.DoubleSide,
+  });
+
+  // Mattress: top is local 0.09 -> world 0.34 + 0.09 = 0.43 (matches BOAT_METRICS.berthMattressTopY)
+  const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.09, 1.32), mattressMat);
+  mattress.position.y = 0.045;
+  mattress.receiveShadow = true;
+  berthGroup.add(mattress);
+
+  // Folded quilt over lower half: top local 0.132 -> world 0.472 (matches BOAT_METRICS.berthQuiltTopY)
+  const quilt = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.044, 0.62), quiltMat);
+  quilt.position.set(0, 0.11, -0.31);
+  quilt.receiveShadow = true;
+  berthGroup.add(quilt);
+
+  // Two plump pillows at stern end (local z = 0.45 -> world z = 1.68, top world = 0.515)
+  [-0.22, 0.22].forEach((px, idx) => {
+    const sleepPillow = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.055, 0.21, 6, 10),
+      idx === 0 ? mattressMat : mats.lotusPetal,
+    );
+    sleepPillow.rotation.z = Math.PI / 2;
+    sleepPillow.position.set(px, 0.12, 0.45);
+    berthGroup.add(sleepPillow);
+  });
+
+  // Compact lowered cedar canopy posts (ONLY 0.76m tall — fits snugly inside hull width!)
+  const postCoords: Array<[number, number]> = [
+    [-0.50, -0.58],
+    [0.50, -0.58],
+    [-0.46, 0.56],
+    [0.46, 0.56],
+  ];
+  for (const [cx, cz] of postCoords) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.78, 8), mats.cedarDark);
+    post.position.set(cx, 0.39, cz);
+    post.castShadow = true;
+    berthGroup.add(post);
+  }
+
+  for (const rz of [-0.58, -0.01, 0.56]) {
+    const hoop = new THREE.Mesh(
+      new THREE.TorusGeometry(0.49, 0.016, 6, 18, Math.PI),
+      mats.cedarDark,
+    );
+    hoop.position.set(0, 0.76, rz);
+    hoop.scale.set(1.0, 0.28, 1.0);
+    berthGroup.add(hoop);
+  }
+
+  const canopyRoof = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.50, 0.50, 1.18, 16, 1, true, -Math.PI / 2, Math.PI),
+    silkCanopyMat,
+  );
+  canopyRoof.rotation.x = Math.PI / 2;
+  canopyRoof.position.set(0, 0.76, -0.01);
+  canopyRoof.scale.set(1.0, 1.0, 0.28);
+  berthGroup.add(canopyRoof);
+
+  const curtains: THREE.Mesh[] = [];
+  for (const side of [-1, 1]) {
+    const curtain = new THREE.Mesh(new THREE.PlaneGeometry(1.10, 0.66), silkCanopyMat);
+    curtain.position.set(side * 0.48, 0.43, -0.01);
+    curtain.rotation.y = Math.PI / 2;
+    curtain.rotation.z = side * 0.06;
+    berthGroup.add(curtain);
+    curtains.push(curtain);
+  }
+
+  // Gentle amber bedside lantern hanging from rear hoop (zero blown-out white glare!)
+  const bedLampCord = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.09, 6), mats.brass);
+  bedLampCord.position.set(0, 0.82, 0.48);
+  berthGroup.add(bedLampCord);
+
+  const bedLamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.052, 8, 8),
+    new THREE.MeshStandardMaterial({
+      color: '#ebb878',
+      emissive: '#cc823a',
+      emissiveIntensity: 0.55,
+      roughness: 0.55,
+    }),
+  );
+  bedLamp.position.set(0, 0.76, 0.48);
+  berthGroup.add(bedLamp);
+
+  const canopyLight = new THREE.PointLight(0xeda458, 0.52, 3.2, 1.8);
+  canopyLight.position.set(0, 0.72, 0.22);
+  berthGroup.add(canopyLight);
+
+  const berthGlowSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: mats.softGlowTex,
+      color: 0xf5b568,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  berthGlowSprite.scale.set(0.42, 0.42, 1);
+  berthGlowSprite.position.set(0, 0.76, 0.48);
+  berthGroup.add(berthGlowSprite);
+
+  hullTilt.add(berthGroup);
+
+  const sleepingBerth: SleepingBerthRig = {
+    group: berthGroup,
+    canopyLight,
+    glowSprite: berthGlowSprite,
+    curtains,
+  };
+
+  // Starboard wall shelf & grounded wooden cradle holding the Pipa/Lute (zero floating instrument!)
+  const luteShelf = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.028, 0.42), mats.cedarDark);
+  luteShelf.position.set(0.68, 0.38, -0.24);
+  hullTilt.add(luteShelf);
+  addGroundedLeg(hullTilt, 0.64, -0.38, 0.366, 0.08, 0.016);
+  addGroundedLeg(hullTilt, 0.64, -0.10, 0.366, 0.08, 0.016);
+
+  const musicGroup = new THREE.Group();
+  musicGroup.position.set(0.66, 0.44, -0.24);
+  musicGroup.rotation.set(0.08, -0.12, -0.24);
+  musicGroup.userData.interact = 'music';
+  const luteBody = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), mats.cedarWood);
+  luteBody.scale.set(0.85, 0.34, 1.24);
+  musicGroup.add(luteBody);
+  const luteNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.28, 6), mats.cedarDark);
+  luteNeck.rotation.x = Math.PI / 2;
+  luteNeck.position.set(0, 0.018, -0.22);
+  musicGroup.add(luteNeck);
+  const musicGlow = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: mats.softGlowTex,
+      color: 0xf5c878,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  musicGlow.scale.set(0.75, 0.75, 1);
+  musicGlow.position.set(0, 0.14, 0);
+  musicGroup.add(musicGlow);
+  hullTilt.add(musicGroup);
+  const musicRig: MusicRig = { group: musicGroup, glowSprite: musicGlow };
+
+  // Interactive Bow Brass Wishing Chime Bell bolted solidly to foredeck (y = 0.64)
+  const bellRigGroup = new THREE.Group();
+  bellRigGroup.position.set(-0.28, 0.64, -1.56);
+  bellRigGroup.userData.interact = 'chime';
+  const bellBasePlate = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.078, 0.026, 10), mats.brass);
+  bellBasePlate.position.y = 0.013;
+  bellRigGroup.add(bellBasePlate);
+  const bellPost = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.025, 0.62, 8), mats.cedarDark);
+  bellPost.position.y = 0.32;
+  bellRigGroup.add(bellPost);
+  const bellArm = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.24, 6), mats.brass);
+  bellArm.rotation.z = Math.PI / 2;
+  bellArm.position.set(0.11, 0.61, 0);
+  bellRigGroup.add(bellArm);
+  const bellPivot = new THREE.Group();
+  bellPivot.position.set(0.20, 0.61, 0);
+  const bellBody = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.08, 0.14, 10), mats.brass);
+  bellBody.position.y = -0.125;
+  bellPivot.add(bellBody);
+  const bellClapper = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), mats.brass);
+  bellClapper.position.y = -0.205;
+  bellPivot.add(bellClapper);
+  bellRigGroup.add(bellPivot);
+  hullTilt.add(bellRigGroup);
+  const wishingBell: WishingBellRig = { group: bellRigGroup, bellPivot };
+
+  // Tag clickable props on the boat
+  cookingGroup.userData.interact = 'cook';
+  teaSet.userData.interact = 'tea';
+  bowLanternSwing.userData.interact = 'lanternSpark';
+  fishingGroup.userData.interact = 'fishing';
+
+  // Floating Rose Petals pool around boat (activated by scatter_petals)
+  const waterPetals = new THREE.Group();
+  waterPetals.visible = false;
+  const waterPetalItems: WaterPetalVisual[] = [];
+  const petalMat = new THREE.MeshStandardMaterial({
+    color: '#ff9ebb',
+    emissive: '#f27298',
+    emissiveIntensity: 0.38,
+    roughness: 0.45,
+    side: THREE.DoubleSide,
+  });
+  const petalGeo = new THREE.CircleGeometry(0.095, 6);
+  petalGeo.rotateX(-Math.PI / 2);
+  for (let i = 0; i < 36; i++) {
+    const mesh = new THREE.Mesh(petalGeo, petalMat);
+    mesh.scale.set(1.25, 1, 0.85);
+    waterPetals.add(mesh);
+    waterPetalItems.push({
+      mesh,
+      angle: (i / 36) * Math.PI * 2,
+      radius: 1.85 + (i % 5) * 0.55,
+      speed: 0.28 + (i % 4) * 0.08,
+      yOffset: (i % 3) * 0.015,
+    });
+  }
+  scene.add(waterPetals);
+
+  // Golden bait ripples on water (activated by feed_fish)
+  const feedRipples = new THREE.Group();
+  feedRipples.visible = false;
+  for (let i = 0; i < 5; i++) {
+    const pellet = new THREE.Mesh(
+      new THREE.TorusGeometry(0.32 + i * 0.22, 0.02, 6, 18),
+      new THREE.MeshBasicMaterial({ color: '#ffd985', transparent: true, opacity: 0.65 }),
+    );
+    pellet.rotation.x = -Math.PI / 2;
+    feedRipples.add(pellet);
+  }
+  scene.add(feedRipples);
 
   // Soft rose-gold romantic sparkle / heart burst around the boat
   const hbCount = 42;
@@ -1197,9 +1489,18 @@ function buildRowboat(mats: WorldMaterials, scene: THREE.Scene): BoatRig {
     bowGlowSprite,
     partnerOne,
     partnerTwo,
+    partnerOneRig,
+    partnerTwoRig,
     partnerTwoVisibleGroup,
     fishingRig,
     teaSet,
+    cookingRig,
+    sleepingBerth,
+    musicRig,
+    wishingBell,
+    waterPetals,
+    waterPetalItems,
+    feedRipples,
     heartBurst,
     heartBaseOffsets,
     wakeRings,
@@ -2202,20 +2503,45 @@ function buildKarstIslandsAndFoliage(
     scene.add(reedInst);
   }
 
-  // Drifting notched dark lotus lily pads across shallow coves
+  // Drifting notched lotus lily pads + pink/cream lotus blossoms across romantic coves
   const padGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.035, 12, 1, false, 0.16, Math.PI * 1.88);
-  const padInst = new THREE.InstancedMesh(padGeo, mats.lotusPad, 64);
-  for (let i = 0; i < 64; i++) {
-    const cluster = i % 3;
-    const baseCx = cluster === 0 ? -17 : cluster === 1 ? 18 : -78;
-    const baseCz = cluster === 0 ? -12 : cluster === 1 ? 12 : -36;
+  const padInst = new THREE.InstancedMesh(padGeo, mats.lotusPad, 112);
+  const padClusters: Array<[number, number]> = [
+    [-17, -12],
+    [18, 12],
+    [-78, -36],
+    [-24, 36],
+    [34, 22],
+    [-50, 92],
+    [44, 50],
+  ];
+  const bloomPetalGeo = new THREE.SphereGeometry(0.11, 6, 5);
+  bloomPetalGeo.scale(0.65, 1.35, 0.35);
+  for (let i = 0; i < 112; i++) {
+    const [baseCx, baseCz] = padClusters[i % padClusters.length];
     const a = i * 2.15;
-    const r = 2.6 + (i % 6) * 1.4;
-    dummy.position.set(baseCx + Math.cos(a) * r, 0.035, baseCz + Math.sin(a) * r);
+    const r = 2.4 + (i % 7) * 1.35;
+    const px = baseCx + Math.cos(a) * r;
+    const pz = baseCz + Math.sin(a) * r;
+    dummy.position.set(px, 0.035, pz);
     dummy.rotation.set(0, i * 1.4, 0);
     dummy.scale.setScalar(0.65 + (i % 4) * 0.25);
     dummy.updateMatrix();
     padInst.setMatrixAt(i, dummy.matrix);
+
+    if (i % 3 === 0) {
+      const bloom = new THREE.Group();
+      bloom.position.set(px, 0.06, pz);
+      for (let p = 0; p < 6; p++) {
+        const pa = (p / 6) * Math.PI * 2;
+        const pet = new THREE.Mesh(bloomPetalGeo, mats.lotusPetal);
+        pet.position.set(Math.cos(pa) * 0.11, 0.05, Math.sin(pa) * 0.11);
+        pet.rotation.y = -pa + Math.PI / 2;
+        pet.rotation.x = 0.58;
+        bloom.add(pet);
+      }
+      scene.add(bloom);
+    }
   }
   padInst.instanceMatrix.needsUpdate = true;
   padInst.computeBoundingSphere();
@@ -2362,6 +2688,12 @@ function buildAmbientLanterns(mats: WorldMaterials, scene: THREE.Scene): Ambient
     [0, -112, 18.0, true],
     [94, 24, 15.0, true],
     [-20, 110, 13.5, true],
+    [34, 22, 10.5, true],
+    [-24, 36, 0.12, false],
+    [-90, -18, 11.8, true],
+    [42, -138, 14.5, true],
+    [-92, 126, 0.12, false],
+    [-6, 136, 9.6, true],
   ] as const;
 
   seeds.forEach(([x, z, y, isSky], idx) => {
@@ -2388,12 +2720,12 @@ function buildFireflies(mats: WorldMaterials, scene: THREE.Scene): {
   points: THREE.Points;
   basePositions: Float32Array;
 } {
-  const count = 160;
+  const count = 230;
   const positions = new Float32Array(count * 3);
   const basePositions = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     const a = (i / count) * Math.PI * 2 + (i % 7) * 0.5;
-    const r = 6 + ((i * 19.3) % 165);
+    const r = 6 + ((i * 19.3) % 175);
     const x = Math.cos(a) * r;
     const y = 0.8 + ((i * 2.1) % 8.5);
     const z = Math.sin(a) * r - 12;
@@ -2793,40 +3125,186 @@ function buildSwans(mats: WorldMaterials, scene: THREE.Scene): SwanVisual[] {
 }
 
 /**
- * Shimmering koi fish arching gracefully above the glassy lake every few seconds.
+ * Detailed ornamental Koi & silver carp leaping gently in slow romantic arcs above the glassy lake.
  */
-function buildLeapingKoi(scene: THREE.Scene): LeapingFishVisual[] {
-  const list: LeapingFishVisual[] = [];
-  const colors = ['#f49b56', '#ffd080', '#e5ecf5'];
-  const spots: Array<[number, number, number, number]> = [
-    [6.5, -5.5, 0.2, 6.2],
-    [-11.5, -10.0, 2.4, 7.6],
-    [12.0, 3.0, 4.1, 8.4],
+function buildLeapingKoi(scene: THREE.Scene): {
+  fish: LeapingFishVisual[];
+  dispose: () => void;
+} {
+  const fish: LeapingFishVisual[] = [];
+  const bodyGeo = new THREE.SphereGeometry(0.16, 10, 8);
+  bodyGeo.scale(0.46, 0.68, 2.05);
+  const dorsalGeo = new THREE.ConeGeometry(0.075, 0.2, 4);
+  dorsalGeo.rotateX(-Math.PI * 0.65);
+  const pecGeo = new THREE.PlaneGeometry(0.16, 0.09);
+  pecGeo.rotateX(-Math.PI / 2);
+  const tailGeo = new THREE.ConeGeometry(0.14, 0.3, 4);
+  tailGeo.rotateX(Math.PI / 2);
+  tailGeo.scale(0.28, 1.0, 1.0);
+  tailGeo.translate(0, 0, 0.14);
+
+  const palettes = [
+    { body: '#f58b4e', fin: '#fff4e6' },
+    { body: '#ffd276', fin: '#fff0c4' },
+    { body: '#f7a5b8', fin: '#ffe6ee' },
+    { body: '#e5ecf6', fin: '#f7a37e' },
+    { body: '#6ecbc0', fin: '#bff4ec' },
+  ];
+  const bodyMats = palettes.map(
+    (p) => new THREE.MeshStandardMaterial({ color: p.body, roughness: 0.26, metalness: 0.24 }),
+  );
+  const finMats = palettes.map(
+    (p) => new THREE.MeshStandardMaterial({ color: p.fin, roughness: 0.38, side: THREE.DoubleSide }),
+  );
+
+  // 18 gentle leaping fish spots across starting bay, docks, arch bridge & scenic coves
+  const spots: Array<[number, number, number, number, number]> = [
+    [6.5, -5.5, 0.2, 7.4, 0.4],
+    [-11.5, -10.0, 2.1, 8.2, -0.8],
+    [12.0, 3.0, 4.1, 7.8, 1.1],
+    [-6.2, 8.2, 1.3, 8.6, 2.2],
+    [8.8, -17.5, 3.2, 9.0, -1.6],
+    [-16.0, -19.5, 5.1, 8.4, 0.7],
+    [-25.0, 28.0, 0.8, 7.6, -0.4],
+    [30.0, 16.0, 2.7, 8.1, 1.8],
+    [-74.0, -30.0, 1.9, 7.9, -1.1],
+    [-86.0, -22.0, 4.6, 8.5, 0.5],
+    [-4.0, -112.0, 2.9, 8.3, 2.4],
+    [16.0, -56.0, 5.5, 7.7, -0.6],
+    [92.0, 22.0, 3.8, 8.2, 1.3],
+    [42.0, 46.0, 0.5, 8.0, -2.0],
+    [-48.0, 88.0, 4.2, 7.5, 0.9],
+    [-14.0, 128.0, 2.3, 8.8, -1.4],
+    [22.0, 138.0, 5.9, 8.1, 2.1],
+    [-128.0, 42.0, 1.1, 8.4, 0.2],
   ];
 
-  spots.forEach(([bx, bz, phase, cycle], i) => {
-    const mat = new THREE.MeshStandardMaterial({
-      color: colors[i % colors.length],
-      roughness: 0.28,
-      metalness: 0.22,
+  spots.forEach(([bx, bz, phase, cycle, heading], i) => {
+    const pal = i % palettes.length;
+    const g = new THREE.Group();
+    g.scale.setScalar(0.88 + (i % 4) * 0.14);
+
+    const body = new THREE.Mesh(bodyGeo, bodyMats[pal]);
+    g.add(body);
+
+    const dorsal = new THREE.Mesh(dorsalGeo, finMats[pal]);
+    dorsal.position.set(0, 0.1, 0.02);
+    g.add(dorsal);
+
+    for (const s of [-1, 1]) {
+      const pec = new THREE.Mesh(pecGeo, finMats[pal]);
+      pec.position.set(s * 0.1, -0.02, -0.04);
+      pec.rotation.y = s * -0.45;
+      g.add(pec);
+    }
+
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0, 0.28);
+    tailPivot.add(new THREE.Mesh(tailGeo, finMats[pal]));
+    g.add(tailPivot);
+
+    g.visible = false;
+    scene.add(g);
+    fish.push({
+      group: g,
+      tailPivot,
+      baseX: bx,
+      baseZ: bz,
+      heading,
+      phase,
+      cycle,
+      jumpHeight: 0.95 + (i % 4) * 0.18,
+      jumpSpan: 2.2 + (i % 3) * 0.35,
     });
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), mat);
-    mesh.scale.set(0.48, 0.72, 2.15);
-    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.26, 4), mat);
-    tail.rotation.x = Math.PI / 2;
-    tail.scale.set(0.35, 1, 1);
-    tail.position.z = 0.24;
-    mesh.add(tail);
-    mesh.visible = false;
-    scene.add(mesh);
-    list.push({ mesh, baseX: bx, baseZ: bz, phase, cycle });
   });
 
-  return list;
+  return {
+    fish,
+    dispose: () => {
+      bodyGeo.dispose();
+      dorsalGeo.dispose();
+      pecGeo.dispose();
+      tailGeo.dispose();
+      bodyMats.forEach((m) => m.dispose());
+      finMats.forEach((m) => m.dispose());
+    },
+  };
 }
 
 /**
- * Schools of colorful Koi & ornamental lake fish visibly swimming beneath the crystal-clear water!
+ * Visible underwater bait/target fish that swims to the hook when fishing!
+ */
+function buildBaitFish(scene: THREE.Scene): BaitFishRig {
+  const g = new THREE.Group();
+  const bodyGeo = new THREE.SphereGeometry(0.16, 12, 9);
+  bodyGeo.scale(0.44, 0.64, 1.95);
+  const dorsalGeo = new THREE.ConeGeometry(0.075, 0.2, 4);
+  dorsalGeo.rotateX(-Math.PI * 0.65);
+  const pecGeo = new THREE.PlaneGeometry(0.16, 0.09);
+  pecGeo.rotateX(-Math.PI / 2);
+  const tailGeo = new THREE.ConeGeometry(0.14, 0.28, 4);
+  tailGeo.rotateX(Math.PI / 2);
+  tailGeo.scale(0.28, 1.0, 1.0);
+  tailGeo.translate(0, 0, 0.14);
+  const eyeGeo = new THREE.SphereGeometry(0.02, 6, 6);
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: '#f59858',
+    emissive: '#ffb870',
+    emissiveIntensity: 0.18,
+    roughness: 0.28,
+    metalness: 0.18,
+  });
+  const finMat = new THREE.MeshStandardMaterial({
+    color: '#fff4ea',
+    roughness: 0.4,
+    side: THREE.DoubleSide,
+  });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: '#181a20' });
+
+  g.add(new THREE.Mesh(bodyGeo, bodyMat));
+  const dorsal = new THREE.Mesh(dorsalGeo, finMat);
+  dorsal.position.set(0, 0.095, 0.02);
+  g.add(dorsal);
+
+  for (const s of [-1, 1]) {
+    const pec = new THREE.Mesh(pecGeo, finMat);
+    pec.position.set(s * 0.095, -0.02, -0.04);
+    pec.rotation.y = s * -0.45;
+    g.add(pec);
+
+    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    eye.position.set(s * 0.048, 0.03, -0.2);
+    g.add(eye);
+  }
+
+  const tailPivot = new THREE.Group();
+  tailPivot.position.set(0, 0, 0.25);
+  tailPivot.add(new THREE.Mesh(tailGeo, finMat));
+  g.add(tailPivot);
+
+  g.scale.setScalar(1.22);
+  g.visible = false;
+  scene.add(g);
+
+  return {
+    group: g,
+    tailPivot,
+    dispose: () => {
+      bodyGeo.dispose();
+      dorsalGeo.dispose();
+      pecGeo.dispose();
+      tailGeo.dispose();
+      eyeGeo.dispose();
+      bodyMat.dispose();
+      finMat.dispose();
+      eyeMat.dispose();
+    },
+  };
+}
+
+/**
+ * Schools of 46 colorful Koi & ornamental lake fish visibly swimming beneath the deep crystal-clear water!
  */
 function buildSwimmingFish(scene: THREE.Scene): {
   fish: SwimmingFishVisual[];
@@ -2847,12 +3325,12 @@ function buildSwimmingFish(scene: THREE.Scene): {
   const eyeMat = new THREE.MeshBasicMaterial({ color: '#181a20' });
 
   const palettes = [
-    { body: '#f07846', fin: '#fff5ea' }, // Kohaku orange-white koi
-    { body: '#f5c768', fin: '#ffe8a8' }, // Golden Yamabuki koi
-    { body: '#f4a8ba', fin: '#ffe3ec' }, // Sakura pink carp
-    { body: '#66c9be', fin: '#b4f0e8' }, // Jade-turquoise spirit fish
-    { body: '#e9eff7', fin: '#f49e72' }, // Pearl koi with coral fins
-    { body: '#c4a8e8', fin: '#f0dcff' }, // Wisteria lavender fish
+    { body: '#f07846', fin: '#fff5ea' },
+    { body: '#f5c768', fin: '#ffe8a8' },
+    { body: '#f4a8ba', fin: '#ffe3ec' },
+    { body: '#66c9be', fin: '#b4f0e8' },
+    { body: '#e9eff7', fin: '#f49e72' },
+    { body: '#c4a8e8', fin: '#f0dcff' },
   ];
   const bodyMats = palettes.map(
     (p) =>
@@ -2871,7 +3349,6 @@ function buildSwimmingFish(scene: THREE.Scene): {
       }),
   );
 
-  // Distribute 28 fish across starting bay, arch bridge, docks, & romantic coves
   const hubs: Array<[number, number, number]> = [
     [0, 11, 7.5],
     [-4.5, 6.0, 5.5],
@@ -2881,18 +3358,28 @@ function buildSwimmingFish(scene: THREE.Scene): {
     [15, -2, 6.0],
     [-16, -11, 5.0],
     [17, 10, 5.0],
+    [-24, 34, 7.0],
+    [32, 20, 6.5],
     [-75, -34, 9.0],
     [0, -116, 8.5],
     [94, 18, 8.0],
     [-22, 108, 8.5],
+    [42, 48, 7.5],
+    [-8, 134, 7.0],
+    [-108, 18, 9.0],
+    [114, 52, 9.5],
+    [68, -70, 8.5],
+    [-70, 74, 8.5],
+    [126, -34, 8.0],
+    [-118, -68, 9.0],
   ];
 
-  const fishCount = 28;
+  const fishCount = 64;
   for (let i = 0; i < fishCount; i++) {
     const [hx, hz, hRad] = hubs[i % hubs.length];
     const palIdx = i % palettes.length;
     const g = new THREE.Group();
-    const scale = 0.78 + (i % 5) * 0.16;
+    const scale = 0.82 + (i % 5) * 0.16;
     g.scale.setScalar(scale);
 
     const body = new THREE.Mesh(bodyGeo, bodyMats[palIdx]);
@@ -2920,7 +3407,7 @@ function buildSwimmingFish(scene: THREE.Scene): {
     g.add(tailPivot);
 
     const bedY = lakebedHeightAt(hx, hz);
-    const depth = Math.max(bedY + 0.24, -0.32 - (i % 4) * 0.13);
+    const depth = Math.max(bedY + 0.35, -0.48 - (i % 6) * 0.28);
 
     scene.add(g);
     fish.push({
@@ -3358,14 +3845,20 @@ function buildCheckInLandmarks(
   const checkInBeacons: Array<{ spot: CheckInSpot; ring: THREE.Mesh; baseY: number }> = [];
 
   const addBeacon = (spot: CheckInSpot, parent: THREE.Group, y = 4.6) => {
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xffd584,
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: '#f5b8c6',
+      emissive: '#f08ea8',
+      emissiveIntensity: 0.95,
+      roughness: 0.3,
+      metalness: 0.1,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.85,
       side: THREE.DoubleSide,
     });
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.06, 8, 24), ringMat);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.065, 8, 24), ringMat);
     ring.position.set(0, y, 0);
+    ring.userData.interact = 'checkin';
+    ring.userData.spotId = spot.id;
     parent.add(ring);
     checkInBeacons.push({ spot, ring, baseY: y });
   };
@@ -3556,17 +4049,404 @@ function buildCheckInLandmarks(
       });
       addGlowLamp(g, 0, 1.6, 0, 0xffd5a2, 2.6);
       addBeacon(spot, g, 10.6);
+    } else if (spot.kind === 'rose_gazebo') {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.1, 0.45, 12), mats.cedarWood);
+      base.position.y = 0.22;
+      g.add(base);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 3.4, 8), mats.fabricCream);
+        post.position.set(Math.cos(a) * 2.9, 1.9, Math.sin(a) * 2.9);
+        g.add(post);
+      }
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(3.15, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), mats.lotusPetal);
+      dome.position.y = 3.5;
+      dome.scale.set(1, 0.62, 1);
+      g.add(dome);
+      for (let r = 0; r < 10; r++) {
+        const ra = (r / 10) * Math.PI * 2;
+        const rose = new THREE.Mesh(new THREE.SphereGeometry(0.32, 7, 6), mats.lotusPetal);
+        rose.position.set(Math.cos(ra) * 2.95, 3.25 + (r % 2) * 0.25, Math.sin(ra) * 2.95);
+        g.add(rose);
+      }
+      addGlowLamp(g, 0, 3.1, 0, 0xffb3c8, 2.6);
+      addBeacon(spot, g, 6.2);
+    } else if (spot.kind === 'lantern_bridge') {
+      for (let s = -4; s <= 4; s++) {
+        const z = s * 1.1;
+        const y = 0.6 + (1 - (s * s) / 20) * 1.65;
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.14, 0.92), mats.cedarWood);
+        plank.position.set(0, y, z);
+        g.add(plank);
+        if (Math.abs(s) % 2 === 0) {
+          for (const px of [-1.15, 1.15]) {
+            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.35, 6), mats.cedarDark);
+            post.position.set(px, y + 0.68, z);
+            g.add(post);
+            addGlowLamp(g, px, y + 1.4, z, 0xffc67d, 1.45);
+          }
+        }
+      }
+      addBeacon(spot, g, 5.1);
+    } else if (spot.kind === 'cherry_swing') {
+      const rock = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 4.1, 0.9, 10), mats.stoneBridge);
+      rock.position.y = 0.35;
+      g.add(rock);
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.56, 4.4, 8), mats.cedarDark);
+      trunk.position.set(-1.1, 2.5, 0);
+      trunk.rotation.z = -0.25;
+      g.add(trunk);
+      const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 3.6, 8), mats.cedarDark);
+      branch.position.set(0.4, 4.3, 0);
+      branch.rotation.z = Math.PI / 2 - 0.14;
+      g.add(branch);
+      const crown = new THREE.Mesh(new THREE.SphereGeometry(2.6, 12, 10), mats.lotusPetal);
+      crown.scale.set(1.35, 0.72, 1.15);
+      crown.position.set(0.1, 5.2, 0);
+      g.add(crown);
+      [-0.55, 0.55].forEach((sx) => {
+        const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.45, 6), mats.ropeMat);
+        rope.position.set(0.9 + sx * 0.4, 3.05, sx * 0.7);
+        g.add(rope);
+      });
+      const swingSeat = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.08, 1.25), mats.cedarWood);
+      swingSeat.position.set(0.9, 1.82, 0);
+      g.add(swingSeat);
+      addGlowLamp(g, 1.8, 3.8, 0.8, 0xffc0d2, 2.2);
+      addBeacon(spot, g, 7.2);
+    } else if (spot.kind === 'firefly_cove') {
+      const rock = new THREE.Mesh(new THREE.CylinderGeometry(3.9, 4.5, 0.65, 10), mats.stoneBridge);
+      rock.position.y = 0.25;
+      g.add(rock);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.6 + (i % 2) * 0.9, 6), mats.stoneBridge);
+        pillar.position.set(Math.cos(a) * 2.5, 1.0, Math.sin(a) * 2.5);
+        g.add(pillar);
+        addGlowLamp(g, Math.cos(a) * 2.5, 2.1 + (i % 2) * 0.9, Math.sin(a) * 2.5, 0xffe48f, 1.7);
+      }
+      addBeacon(spot, g, 4.8);
+    } else if (spot.kind === 'wish_tree') {
+      const mound = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.8, 0.8, 10), mats.stoneBridge);
+      mound.position.y = 0.3;
+      g.add(mound);
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.72, 4.6, 9), mats.cedarDark);
+      trunk.position.y = 2.6;
+      g.add(trunk);
+      const redRibbonMat = new THREE.MeshStandardMaterial({ color: '#d44c54', roughness: 0.65 });
+      const foliageMat = new THREE.MeshStandardMaterial({ color: '#f3c1b0', roughness: 0.75 });
+      const crown = new THREE.Mesh(new THREE.SphereGeometry(2.75, 12, 10), foliageMat);
+      crown.scale.set(1.3, 0.78, 1.3);
+      crown.position.y = 5.1;
+      g.add(crown);
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.04), redRibbonMat);
+        ribbon.position.set(Math.cos(a) * 2.2, 3.85 - (i % 3) * 0.2, Math.sin(a) * 2.2);
+        g.add(ribbon);
+      }
+      addGlowLamp(g, 0, 3.2, 1.6, 0xffaa7a, 2.3);
+      addBeacon(spot, g, 7.6);
+    } else if (spot.kind === 'maple_pagoda') {
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.65, 4.8), mats.stoneBridge);
+      plinth.position.y = 0.3;
+      g.add(plinth);
+      for (let tier = 0; tier < 3; tier++) {
+        const w = 2.7 - tier * 0.55;
+        const y = 1.45 + tier * 1.9;
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 1.35, w), mats.cedarWood);
+        wall.position.y = y;
+        g.add(wall);
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(w * 0.95, 0.95, 4), mats.roofTile);
+        roof.rotation.y = Math.PI / 4;
+        roof.position.y = y + 1.02;
+        g.add(roof);
+      }
+      addGlowLamp(g, 0, 1.9, 1.65, 0xffc670, 2.3);
+      addBeacon(spot, g, 8.2);
+    } else if (spot.kind === 'sunset_pier') {
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.34, 11.2), mats.cedarWood);
+      deck.position.y = 0.42;
+      g.add(deck);
+      for (const sx of [-0.62, 0.62]) {
+        const chair = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.35, 1.35), mats.fabricCream);
+        chair.position.set(sx, 0.72, -3.6);
+        g.add(chair);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.68, 0.16), mats.cedarDark);
+        back.position.set(sx, 1.08, -3.0);
+        back.rotation.x = 0.28;
+        g.add(back);
+      }
+      addGlowLamp(g, -1.35, 1.6, -5.2, 0xffcf80, 1.8);
+      addGlowLamp(g, 1.35, 1.6, -5.2, 0xffcf80, 1.8);
+      addBeacon(spot, g, 4.6);
+    } else if (spot.kind === 'crystal_grotto') {
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(4.6, 1.05, 8, 20, Math.PI), mats.stoneBridge);
+      arch.position.y = -0.1;
+      g.add(arch);
+      const crystalMatA = new THREE.MeshStandardMaterial({
+        color: '#f5b2cc',
+        emissive: '#d6789c',
+        emissiveIntensity: 0.42,
+        roughness: 0.18,
+        metalness: 0.25,
+      });
+      const crystalMatB = new THREE.MeshStandardMaterial({
+        color: '#8ce3da',
+        emissive: '#45ada3',
+        emissiveIntensity: 0.38,
+        roughness: 0.18,
+        metalness: 0.25,
+      });
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 7) * Math.PI;
+        const spire = new THREE.Mesh(
+          new THREE.ConeGeometry(0.38, 1.6 + (i % 3) * 0.45, 5),
+          i % 2 === 0 ? crystalMatA : crystalMatB,
+        );
+        spire.position.set(Math.cos(a) * 4.1, Math.sin(a) * 4.1, (i % 2 === 0 ? 1 : -1) * 0.45);
+        spire.rotation.z = a - Math.PI / 2;
+        g.add(spire);
+      }
+      addGlowLamp(g, 0, 2.2, 0, 0x9ef0e6, 2.6);
+      addBeacon(spot, g, 7.0);
+    } else if (spot.kind === 'moon_swing') {
+      const rock = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 4.2, 0.7, 10), mats.stoneBridge);
+      rock.position.y = 0.25;
+      g.add(rock);
+      const moonMat = new THREE.MeshStandardMaterial({
+        color: '#fff1b8',
+        emissive: '#ffd278',
+        emissiveIntensity: 0.65,
+        roughness: 0.35,
+      });
+      const crescent = new THREE.Mesh(new THREE.TorusGeometry(2.8, 0.42, 10, 26, Math.PI * 1.45), moonMat);
+      crescent.position.y = 3.2;
+      crescent.rotation.z = 0.65;
+      g.add(crescent);
+      addGlowLamp(g, 0, 3.0, 0.4, 0xffe49c, 2.8);
+      addBeacon(spot, g, 6.8);
+    } else if (spot.kind === 'music_pavilion') {
+      const deck = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.4, 0.5, 8), mats.cedarWood);
+      deck.position.y = 0.22;
+      g.add(deck);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.4, 7), mats.cedarDark);
+        post.position.set(Math.cos(a) * 2.8, 1.9, Math.sin(a) * 2.8);
+        g.add(post);
+      }
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.1, 1.65, 8), mats.roofTile);
+      roof.position.y = 4.35;
+      g.add(roof);
+      const harpFrame = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.08, 7, 16, Math.PI * 1.2), mats.brass);
+      harpFrame.position.y = 1.65;
+      harpFrame.rotation.z = 0.35;
+      g.add(harpFrame);
+      addGlowLamp(g, 0, 1.85, 0, 0xffd592, 2.3);
+      addBeacon(spot, g, 6.4);
+    } else if (spot.kind === 'floral_arch') {
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(3.9, 0.28, 8, 24, Math.PI), mats.fabricCream);
+      arch.position.y = 0.2;
+      g.add(arch);
+      for (let i = 0; i < 11; i++) {
+        const a = (i / 10) * Math.PI;
+        const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.42, 7, 6), mats.lotusPetal);
+        bloom.position.set(Math.cos(a) * 3.9, 0.3 + Math.sin(a) * 3.9, (i % 2 === 0 ? 1 : -1) * 0.22);
+        g.add(bloom);
+      }
+      addGlowLamp(g, 0, 4.15, 0, 0xffc2d2, 2.5);
+      addBeacon(spot, g, 5.4);
+    } else if (spot.kind === 'floating_stage') {
+      const deck = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.8, 0.48, 8), mats.cedarWood);
+      deck.position.y = 0.22;
+      g.add(deck);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        addGlowLamp(g, Math.cos(a) * 3.9, 0.88, Math.sin(a) * 3.9, 0xffd58f, 1.55);
+      }
+      addBeacon(spot, g, 4.5);
+    } else if (spot.kind === 'love_lock_pier') {
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.3, 8.8), mats.cedarWood);
+      deck.position.y = 0.38;
+      g.add(deck);
+      for (const sx of [-1.2, 1.2]) {
+        for (const sz of [-3.2, 0, 3.2]) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 1.4, 6), mats.cedarDark);
+          post.position.set(sx, 1.08, sz);
+          g.add(post);
+        }
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 7.0), mats.cedarDark);
+        rail.position.set(sx, 1.55, 0);
+        g.add(rail);
+        for (let l = -2.4; l <= 2.4; l += 0.8) {
+          const lock = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.14), mats.brass);
+          lock.position.set(sx, 1.38, l);
+          g.add(lock);
+        }
+      }
+      addGlowLamp(g, 0, 1.9, -4.1, 0xffb8ca, 2.2);
+      addBeacon(spot, g, 4.7);
+    } else if (spot.kind === 'sakura_shrine') {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.5, 0.55, 8), mats.stoneBridge);
+      base.position.y = 0.24;
+      g.add(base);
+      const shrineMat = new THREE.MeshStandardMaterial({ color: '#c8504b', roughness: 0.55 });
+      for (const sx of [-1.6, 1.6]) {
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 4.2, 8), shrineMat);
+        pillar.position.set(sx, 2.35, 0);
+        g.add(pillar);
+      }
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.34, 0.45), shrineMat);
+      lintel.position.y = 4.45;
+      g.add(lintel);
+      addGlowLamp(g, 0, 3.85, 0, 0xffd088, 2.4);
+      addBeacon(spot, g, 6.2);
+    } else if (spot.kind === 'crystal_fountain') {
+      const basin = new THREE.Mesh(new THREE.CylinderGeometry(4.1, 4.6, 0.55, 14), marbleMat);
+      basin.position.y = 0.24;
+      g.add(basin);
+      const crystalMat = new THREE.MeshStandardMaterial({
+        color: '#9ee8df',
+        emissive: '#58c4b8',
+        emissiveIntensity: 0.55,
+        roughness: 0.16,
+        metalness: 0.25,
+      });
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const shard = new THREE.Mesh(new THREE.ConeGeometry(0.45, 2.4 + (i % 2) * 0.9, 5), crystalMat);
+        shard.position.set(Math.cos(a) * 1.15, 1.55, Math.sin(a) * 1.15);
+        shard.rotation.z = Math.cos(a) * 0.22;
+        g.add(shard);
+      }
+      addGlowLamp(g, 0, 2.4, 0, 0xa8f5eb, 2.6);
+      addBeacon(spot, g, 5.2);
+    } else if (spot.kind === 'crescent_gazebo') {
+      const deck = new THREE.Mesh(new THREE.CylinderGeometry(3.9, 4.3, 0.48, 12), marbleMat);
+      deck.position.y = 0.22;
+      g.add(deck);
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.5, 8), marbleMat);
+        col.position.set(Math.cos(a) * 2.5, 1.95, Math.sin(a) * 2.5);
+        g.add(col);
+      }
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(2.9, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), mats.fabricCream);
+      dome.position.y = 3.6;
+      dome.scale.set(1, 0.55, 1);
+      g.add(dome);
+      addGlowLamp(g, 0, 2.6, 0, 0xffe4a0, 2.4);
+      addBeacon(spot, g, 6.2);
+    } else if (spot.kind === 'bamboo_bridge') {
+      for (let s = -4; s <= 4; s++) {
+        const z = s * 1.05;
+        const y = 0.45 + (1 - (s * s) / 20) * 1.45;
+        const span = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.14, 0.88), bambooMat);
+        span.position.set(0, y, z);
+        g.add(span);
+      }
+      addGlowLamp(g, -1.0, 1.9, 0, 0xffd584, 1.9);
+      addGlowLamp(g, 1.0, 1.9, 0, 0xffd584, 1.9);
+      addBeacon(spot, g, 4.9);
+    } else if (spot.kind === 'tea_pavilion') {
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.45, 5.6), mats.cedarWood);
+      deck.position.y = 0.4;
+      g.add(deck);
+      for (const sx of [-2.2, 2.2]) {
+        for (const sz of [-2.2, 2.2]) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.2, 7), mats.cedarDark);
+          post.position.set(sx, 2.1, sz);
+          g.add(post);
+        }
+      }
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.4, 1.5, 4), mats.roofTile);
+      roof.rotation.y = Math.PI / 4;
+      roof.position.y = 4.35;
+      g.add(roof);
+      const table = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.7, 0.42, 10), mats.cedarDark);
+      table.position.y = 0.85;
+      g.add(table);
+      addGlowLamp(g, 0, 2.8, 0, 0xffc878, 2.3);
+      addBeacon(spot, g, 6.2);
+    } else if (spot.kind === 'harp_dock') {
+      const dock = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.8, 0.45, 10), mats.cedarWood);
+      dock.position.y = 0.25;
+      g.add(dock);
+      const harp = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.1, 8, 20, Math.PI * 1.25), mats.brass);
+      harp.position.y = 1.9;
+      harp.rotation.z = 0.35;
+      g.add(harp);
+      addGlowLamp(g, 0, 2.2, 0, 0xffe094, 2.4);
+      addBeacon(spot, g, 5.1);
+    } else if (spot.kind === 'sky_observatory') {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.4, 0.7, 12), mats.stoneBridge);
+      base.position.y = 0.3;
+      g.add(base);
+      const brassRing = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.12, 8, 24), mats.brass);
+      brassRing.position.y = 2.6;
+      brassRing.rotation.x = 0.48;
+      g.add(brassRing);
+      const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.4, 10), mats.brass);
+      scope.position.set(0, 2.4, 0);
+      scope.rotation.x = 0.78;
+      g.add(scope);
+      addGlowLamp(g, 0, 3.2, 0, 0xfff0b2, 2.5);
+      addBeacon(spot, g, 5.8);
     }
 
-    const ptLight = new THREE.PointLight(0xffcb82, 2.8, 18, 1.5);
+    const ptLight = new THREE.PointLight(0xffcb82, 2.5, 17, 1.5);
     ptLight.position.set(0, 3.0, 0);
     g.add(ptLight);
     lanternLights.push(ptLight);
 
+    g.userData.interact = 'checkin';
+    g.userData.spotId = spot.id;
     scene.add(g);
   }
 
   return { windmillSails, checkInBeacons };
+}
+
+function buildFireworks(mats: WorldMaterials, scene: THREE.Scene): FireworkBurstVisual[] {
+  const colors = [0xffc77d, 0xff9ec2, 0x95f0e2];
+  const bursts: FireworkBurstVisual[] = [];
+  for (let b = 0; b < 3; b++) {
+    const count = 48;
+    const pos = new Float32Array(count * 3);
+    const velocities = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const speed = 7.5 + Math.random() * 5.5;
+      velocities[i * 3] = Math.sin(phi) * Math.cos(theta) * speed;
+      velocities[i * 3 + 1] = Math.cos(phi) * speed * 0.8 + 1.5;
+      velocities[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * speed;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      size: 1.15,
+      map: mats.softGlowTex,
+      color: colors[b % colors.length],
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const points = new THREE.Points(geo, mat);
+    points.visible = false;
+    scene.add(points);
+    bursts.push({
+      points,
+      velocities,
+      origin: new THREE.Vector3(),
+      active: false,
+      age: 0,
+      duration: 2.1,
+    });
+  }
+  return bursts;
 }
 
 export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldHandles {
@@ -3593,16 +4473,440 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
   const sakuraData = buildSakuraPetals(scene);
   const birds = buildSoaringBirds(mats, scene);
   const swans = buildSwans(mats, scene);
-  const leapingFish = buildLeapingKoi(scene);
+  const leapingFishData = buildLeapingKoi(scene);
   const swimmingFishData = buildSwimmingFish(scene);
+  const baitFish = buildBaitFish(scene);
   const duckData = buildMandarinDucks(mats, scene);
   const butterflyData = buildButterflies(scene);
   const dragonflyData = buildDragonflies(scene);
   const turtleData = buildTurtles(mats, scene);
   const shootingStars = buildShootingStars(scene);
+  const fireworks = buildFireworks(mats, scene);
+
+  const interactiveObjects: THREE.Object3D[] = [
+    boat.cookingRig.group,
+    boat.sleepingBerth.group,
+    boat.teaSet,
+    boat.musicRig.group,
+    boat.wishingBell.group,
+    boat.bowLanternSwing,
+    ...checkInData.checkInBeacons.map((b) => b.ring),
+  ];
+
+  const roamAvatarRig = createChibiPersonRig(mats, DEFAULT_AVATAR_CUSTOMIZATION, 0);
+  roamAvatarRig.group.visible = false;
+  scene.add(roamAvatarRig.group);
+
+  const loveCreatureData = buildLoveCreatures(scene, interactiveObjects);
+  const npcs = buildLakeNpcs(mats, scene, interactiveObjects);
+  const slalomBuoys = buildSlalomBuoys(mats, scene);
+
+  // Underwater oxygen & bioluminescent bubble trail particles for diving
+  const bubbleCount = 42;
+  const bubblePos = new Float32Array(bubbleCount * 3);
+  const bubbleGeo = new THREE.BufferGeometry();
+  bubbleGeo.setAttribute('position', new THREE.BufferAttribute(bubblePos, 3));
+  const bubbleMat = new THREE.PointsMaterial({
+    size: 0.24,
+    map: mats.softGlowTex,
+    color: '#9cf6ff',
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const diveBubbles = new THREE.Points(bubbleGeo, bubbleMat);
+  diveBubbles.visible = false;
+  diveBubbles.frustumCulled = false;
+  scene.add(diveBubbles);
+
+  // Swim / wading surface ripple rings & splash foam droplets
+  const swimRipples: THREE.Mesh[] = [];
+  const swimRippleGeo = new THREE.RingGeometry(0.32, 0.44, 24);
+  swimRippleGeo.rotateX(-Math.PI / 2);
+  for (let i = 0; i < 3; i++) {
+    const rMesh = new THREE.Mesh(
+      swimRippleGeo,
+      new THREE.MeshBasicMaterial({
+        color: '#eef8ff',
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    rMesh.visible = false;
+    scene.add(rMesh);
+    swimRipples.push(rMesh);
+  }
+
+  const foamCount = 24;
+  const foamPos = new Float32Array(foamCount * 3);
+  const foamGeo = new THREE.BufferGeometry();
+  foamGeo.setAttribute('position', new THREE.BufferAttribute(foamPos, 3));
+  const foamMat = new THREE.PointsMaterial({
+    size: 0.22,
+    map: mats.softGlowTex,
+    color: '#ffffff',
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+  });
+  const swimFoam = new THREE.Points(foamGeo, foamMat);
+  swimFoam.visible = false;
+  swimFoam.frustumCulled = false;
+  scene.add(swimFoam);
+
+  // Romantic flock of 12 doves gliding in an iconic Heart Formation across the sky
+  const heartBirdsGroup = new THREE.Group();
+  const heartBirdWings: THREE.Object3D[] = [];
+  const hBirdMat = new THREE.MeshStandardMaterial({ color: '#fff8f2', roughness: 0.55 });
+  const hWingGeo = new THREE.BoxGeometry(0.62, 0.04, 0.22);
+  for (let i = 0; i < 12; i++) {
+    const u = (i / 12) * Math.PI * 2;
+    const hx = 16 * Math.pow(Math.sin(u), 3) * 0.42;
+    const hy = (13 * Math.cos(u) - 5 * Math.cos(2 * u) - 2 * Math.cos(3 * u) - Math.cos(4 * u)) * 0.34;
+    const bird = new THREE.Group();
+    bird.position.set(hx, hy, (i % 3 - 1) * 0.7);
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.28, 4, 6), hBirdMat);
+    body.rotation.x = Math.PI / 2;
+    bird.add(body);
+    const lw = new THREE.Mesh(hWingGeo, hBirdMat);
+    lw.position.x = -0.3;
+    const rw = new THREE.Mesh(hWingGeo, hBirdMat);
+    rw.position.x = 0.3;
+    bird.add(lw, rw);
+    heartBirdWings.push(lw, rw);
+    heartBirdsGroup.add(bird);
+  }
+  heartBirdsGroup.position.set(0, 26, -34);
+  scene.add(heartBirdsGroup);
+
+  // Grounded multi-layer environmental dressing around check-in islets & coves
+  // (Every prop sits flush on islandWalkHeightAt or on a wooden pontoon deck with seabed pilings!)
+  const swings: Array<{ pivot: THREE.Group; spotId: string; phase: number; boostTimer: number }> = [];
+  const collectibles: Array<{ group: THREE.Group; spotId: string; baseY: number; phase: number; collected: boolean }> = [];
+  const shoreBoats: Array<{ group: THREE.Group; phase: number }> = [];
+  const disposableGeos: THREE.BufferGeometry[] = [];
+  const disposableMats: THREE.Material[] = [];
+
+  const pontoonDeckGeo = new THREE.CylinderGeometry(1.45, 1.5, 0.16, 10);
+  const pontoonPilingGeo = new THREE.CylinderGeometry(0.08, 0.09, 2.2, 6);
+  const lanternPostGeo = new THREE.CylinderGeometry(0.055, 0.075, 1.95, 6);
+  const lanternCapGeo = new THREE.ConeGeometry(0.24, 0.18, 6);
+  const lanternBodyGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.24, 6);
+  const lanternWarmMat = new THREE.MeshStandardMaterial({
+    color: '#ffe3a8',
+    emissive: '#f5b45e',
+    emissiveIntensity: 0.72,
+    roughness: 0.45,
+  });
+  disposableGeos.push(pontoonDeckGeo, pontoonPilingGeo, lanternPostGeo, lanternCapGeo, lanternBodyGeo);
+  disposableMats.push(lanternWarmMat);
+
+  const addGroundedPontoon = (px: number, pz: number, radiusScale = 1): number => {
+    const gy = islandWalkHeightAt(px, pz);
+    if (gy >= 0.05) return gy;
+    const deck = new THREE.Mesh(pontoonDeckGeo, mats.cedarWood);
+    deck.position.set(px, 0.08, pz);
+    deck.scale.set(radiusScale, 1, radiusScale);
+    scene.add(deck);
+    const bedY = lakebedHeightAt(px, pz);
+    const pileH = Math.max(1.0, 0.08 - bedY);
+    for (let k = 0; k < 4; k++) {
+      const ang = (k / 4) * Math.PI * 2 + 0.3;
+      const pr = 1.15 * radiusScale;
+      const pile = new THREE.Mesh(pontoonPilingGeo, mats.cedarDark);
+      pile.scale.y = pileH / 2.2;
+      pile.position.set(px + Math.cos(ang) * pr, 0.08 - pileH * 0.5, pz + Math.sin(ang) * pr);
+      scene.add(pile);
+    }
+    return 0.16;
+  };
+
+  const decorCount = CHECKIN_SPOTS.length * 4;
+  const flowerGeo = new THREE.SphereGeometry(0.14, 6, 5);
+  const flowerMat = new THREE.MeshStandardMaterial({ color: '#f7b2c8', roughness: 0.6 });
+  const shellGeo = new THREE.ConeGeometry(0.12, 0.16, 6);
+  const shellMat = new THREE.MeshStandardMaterial({ color: '#f5e6d8', roughness: 0.45 });
+  const grassGeo = new THREE.ConeGeometry(0.16, 0.52, 5);
+  const grassMat = new THREE.MeshStandardMaterial({ color: '#5c8f68', roughness: 0.85 });
+  const flowerInst = new THREE.InstancedMesh(flowerGeo, flowerMat, decorCount);
+  const shellInst = new THREE.InstancedMesh(shellGeo, shellMat, decorCount);
+  const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, decorCount * 2);
+  disposableGeos.push(flowerGeo, shellGeo, grassGeo);
+  disposableMats.push(flowerMat, shellMat, grassMat);
+
+  const dummy = new THREE.Object3D();
+  let fi = 0;
+  let si = 0;
+  let gi = 0;
+
+  // Underwater coral reefs seated flush on lakebedHeightAt
+  const coralColors = ['#e8839c', '#5eb8b0', '#ebb16d', '#c78ec9', '#df7668'];
+  const coralGeo = new THREE.DodecahedronGeometry(0.38, 1);
+  const coralMat = new THREE.MeshStandardMaterial({ roughness: 0.78, metalness: 0.02 });
+  const coralTotal = 180;
+  const coralInst = new THREE.InstancedMesh(coralGeo, coralMat, coralTotal);
+  disposableGeos.push(coralGeo);
+  disposableMats.push(coralMat);
+  const tmpColor = new THREE.Color();
+  for (let i = 0; i < coralTotal; i++) {
+    const clusterIdx = i % 30;
+    const spot = CHECKIN_SPOTS[(clusterIdx * 17) % CHECKIN_SPOTS.length];
+    const ang = (i * 2.39996) % (Math.PI * 2);
+    const dist = 6 + (i % 6) * 2.3;
+    const cx = spot.x + Math.cos(ang) * dist;
+    const cz = spot.z + Math.sin(ang) * dist;
+    const bedY = lakebedHeightAt(cx, cz);
+    if (bedY < -0.55) {
+      const sx = 0.7 + ((i * 7) % 10) * 0.14;
+      const sy = 0.55 + ((i * 5) % 9) * 0.18;
+      dummy.position.set(cx, bedY + sy * 0.28, cz);
+      dummy.rotation.set(((i * 3) % 5) * 0.12, ang, ((i * 2) % 4) * 0.08);
+      dummy.scale.set(sx, sy, sx);
+    } else {
+      dummy.position.set(0, -40, 0);
+      dummy.scale.setScalar(0.001);
+    }
+    dummy.updateMatrix();
+    coralInst.setMatrixAt(i, dummy.matrix);
+    tmpColor.set(coralColors[i % coralColors.length]);
+    coralInst.setColorAt(i, tmpColor);
+  }
+  coralInst.instanceMatrix.needsUpdate = true;
+  if (coralInst.instanceColor) coralInst.instanceColor.needsUpdate = true;
+  scene.add(coralInst);
+
+  CHECKIN_SPOTS.forEach((spot, idx) => {
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI * 2 + idx * 0.45;
+      const dist = 2.6 + (k % 2) * 1.1;
+      const fx = spot.x + Math.cos(a) * dist;
+      const fz = spot.z + Math.sin(a) * dist;
+      const fGy = islandWalkHeightAt(fx, fz);
+      if (fGy >= 0.05) {
+        dummy.position.set(fx, fGy + 0.11, fz);
+        dummy.scale.setScalar(0.85 + ((idx + k) % 3) * 0.25);
+      } else {
+        // Floating lotus petal cluster on open water
+        dummy.position.set(fx, 0.03, fz);
+        dummy.scale.set(1.15, 0.35, 1.15);
+      }
+      dummy.rotation.set(0, a, 0);
+      dummy.updateMatrix();
+      flowerInst.setMatrixAt(fi++, dummy.matrix);
+
+      const sx = spot.x + Math.cos(a + 0.35) * (dist + 0.7);
+      const sz = spot.z + Math.sin(a + 0.35) * (dist + 0.7);
+      const sGy = islandWalkHeightAt(sx, sz);
+      if (sGy >= 0.05) {
+        dummy.position.set(sx, sGy + 0.06, sz);
+        dummy.scale.setScalar(0.8 + (k % 2) * 0.3);
+      } else {
+        dummy.position.set(sx, lakebedHeightAt(sx, sz) + 0.06, sz);
+        dummy.scale.setScalar(0.9 + (k % 2) * 0.3);
+      }
+      dummy.rotation.set(Math.PI * 0.45, a, 0);
+      dummy.updateMatrix();
+      shellInst.setMatrixAt(si++, dummy.matrix);
+
+      // Shoreline grass tufts seated strictly on land above water
+      for (let g = 0; g < 2; g++) {
+        const ga = a + g * 0.8 + 0.2;
+        const gd = 3.6 + g * 1.4;
+        const gx = spot.x + Math.cos(ga) * gd;
+        const gz = spot.z + Math.sin(ga) * gd;
+        const gGy = islandWalkHeightAt(gx, gz);
+        if (gGy >= 0.05) {
+          dummy.position.set(gx, gGy + 0.22, gz);
+          dummy.rotation.set(Math.sin(idx + g) * 0.1, ga, Math.cos(k + g) * 0.1);
+          dummy.scale.set(0.8 + (g % 2) * 0.3, 0.75 + ((idx + k + g) % 3) * 0.28, 0.8);
+        } else {
+          dummy.position.set(0, -40, 0);
+          dummy.scale.setScalar(0.001);
+        }
+        dummy.updateMatrix();
+        grassInst.setMatrixAt(gi++, dummy.matrix);
+      }
+    }
+
+    // Shoreline swaying grass/reed cluster (real wind animation via swayFoliage!)
+    if (idx % 2 === 0) {
+      const gx = spot.x + 3.2 * Math.cos(idx * 1.3);
+      const gz = spot.z + 3.2 * Math.sin(idx * 1.3);
+      const gGy = islandWalkHeightAt(gx, gz);
+      if (gGy >= 0.05) {
+        const tuft = new THREE.Group();
+        tuft.position.set(gx, gGy, gz);
+        for (let b = 0; b < 3; b++) {
+          const blade = new THREE.Mesh(grassGeo, grassMat);
+          blade.position.set((b - 1) * 0.14, 0.24, (b % 2) * 0.08);
+          blade.rotation.z = (b - 1) * 0.16;
+          tuft.add(blade);
+        }
+        scene.add(tuft);
+        swayFoliage.push({ obj: tuft, phase: idx * 0.7, amp: 0.09 });
+      }
+    }
+
+    // Shoreline glowing wooden lantern post every 5th check-in spot
+    if (idx % 5 === 3) {
+      const lx = spot.x - 2.6;
+      const lz = spot.z - 1.9;
+      const lBaseY = addGroundedPontoon(lx, lz, 0.52);
+      const postG = new THREE.Group();
+      postG.position.set(lx, lBaseY, lz);
+      const post = new THREE.Mesh(lanternPostGeo, mats.cedarDark);
+      post.position.y = 0.975;
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.07, 0.07), mats.cedarDark);
+      arm.position.set(0.2, 1.85, 0);
+      const body = new THREE.Mesh(lanternBodyGeo, lanternWarmMat);
+      body.position.set(0.38, 1.62, 0);
+      const cap = new THREE.Mesh(lanternCapGeo, mats.wroughtIron);
+      cap.position.set(0.38, 1.79, 0);
+      postG.add(post, arm, body, cap);
+      scene.add(postG);
+    }
+
+    // Interactive wooden bench grounded cleanly on land or wooden pontoon
+    if (idx % 4 === 1) {
+      const bx = spot.x + 2.8;
+      const bz = spot.z + 1.8;
+      const bBaseY = addGroundedPontoon(bx, bz, 0.88);
+      const benchG = new THREE.Group();
+      benchG.position.set(bx, bBaseY, bz);
+      benchG.rotation.y = idx * 0.6;
+      benchG.userData.interact = 'sit_bench';
+      benchG.userData.spotId = spot.id;
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 0.48), mats.cedarWood);
+      seat.position.y = 0.42;
+      benchG.add(seat);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.42, 0.08), mats.cedarDark);
+      back.position.set(0, 0.68, -0.2);
+      benchG.add(back);
+      for (const sx of [-0.6, 0.6]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.42, 0.44), mats.cedarDark);
+        leg.position.set(sx, 0.21, 0);
+        benchG.add(leg);
+      }
+      scene.add(benchG);
+      interactiveObjects.push(benchG);
+    }
+
+    // Interactive animated garden swing grounded cleanly with swinging pivot!
+    if (idx % 6 === 2) {
+      const swx = spot.x - 3.0;
+      const swz = spot.z + 2.2;
+      const swBaseY = addGroundedPontoon(swx, swz, 1.15);
+      const swingG = new THREE.Group();
+      swingG.position.set(swx, swBaseY, swz);
+      swingG.rotation.y = idx * 0.4;
+      swingG.userData.interact = 'swing';
+      swingG.userData.spotId = spot.id;
+      for (const sx of [-1.05, 1.05]) {
+        const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.6, 6), mats.cedarDark);
+        p.position.set(sx, 1.3, 0);
+        swingG.add(p);
+      }
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 2.35, 6), mats.cedarDark);
+      beam.rotation.z = Math.PI / 2;
+      beam.position.set(0, 2.58, 0);
+      swingG.add(beam);
+      const swingPivot = new THREE.Group();
+      swingPivot.position.set(0, 2.58, 0);
+      const sSeat = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.09, 0.42), mats.cedarWood);
+      sSeat.position.set(0, -1.9, 0);
+      swingPivot.add(sSeat);
+      for (const rx of [-0.42, 0.42]) {
+        const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.9, 5), mats.ropeMat);
+        rope.position.set(rx, -0.95, 0);
+        swingPivot.add(rope);
+      }
+      swingG.add(swingPivot);
+      scene.add(swingG);
+      interactiveObjects.push(swingG);
+      swings.push({ pivot: swingPivot, spotId: spot.id, phase: idx * 0.9, boostTimer: 0 });
+    }
+
+    // Glowing one-time collectible blossom/seashell grounded cleanly above real surface
+    if (idx % 5 === 0) {
+      const cx = spot.x + 1.8;
+      const cz = spot.z - 2.4;
+      const cBaseY = islandWalkHeightAt(cx, cz);
+      const orbBaseY = Math.max(0.45, cBaseY + 0.55);
+      const itemG = new THREE.Group();
+      itemG.position.set(cx, orbBaseY, cz);
+      itemG.userData.interact = 'gather_item';
+      itemG.userData.spotId = spot.id;
+      const orbMat = new THREE.MeshStandardMaterial({
+        color: idx % 2 === 0 ? '#ffd0e0' : '#b2f0eb',
+        emissive: idx % 2 === 0 ? '#f082a8' : '#66d6cc',
+        emissiveIntensity: 0.72,
+        roughness: 0.28,
+      });
+      const orbGeo = new THREE.OctahedronGeometry(0.24, 0);
+      const orb = new THREE.Mesh(orbGeo, orbMat);
+      itemG.add(orb);
+      scene.add(itemG);
+      interactiveObjects.push(itemG);
+      disposableGeos.push(orbGeo);
+      disposableMats.push(orbMat);
+      collectibles.push({
+        group: itemG,
+        spotId: spot.id,
+        baseY: orbBaseY,
+        phase: idx * 0.7,
+        collected: false,
+      });
+    }
+  });
+
+  // 6 moored small wooden rowboats gently bobbing near coves
+  const hullMiniGeo = new THREE.BoxGeometry(1.15, 0.34, 2.5);
+  const benchMiniGeo = new THREE.BoxGeometry(0.95, 0.08, 0.26);
+  const prowMiniGeo = new THREE.ConeGeometry(0.65, 0.7, 4);
+  disposableGeos.push(hullMiniGeo, benchMiniGeo, prowMiniGeo);
+  for (let b = 0; b < 6; b++) {
+    const spot = CHECKIN_SPOTS[(b * 8 + 3) % CHECKIN_SPOTS.length];
+    const mbX = spot.x + 5.8 * Math.cos(b * 1.1);
+    const mbZ = spot.z + 5.8 * Math.sin(b * 1.1);
+    if (islandWalkHeightAt(mbX, mbZ) > -0.25) continue;
+    const g = new THREE.Group();
+    g.position.set(mbX, 0.02, mbZ);
+    g.rotation.y = b * 1.3;
+    const hull = new THREE.Mesh(hullMiniGeo, mats.cedarWood);
+    hull.position.y = 0.06;
+    const prow = new THREE.Mesh(prowMiniGeo, mats.cedarDark);
+    prow.rotation.x = -Math.PI / 2;
+    prow.rotation.y = Math.PI / 4;
+    prow.position.set(0, 0.14, -1.55);
+    const seatA = new THREE.Mesh(benchMiniGeo, mats.cedarDark);
+    seatA.position.set(0, 0.2, -0.35);
+    const seatB = new THREE.Mesh(benchMiniGeo, mats.cedarDark);
+    seatB.position.set(0, 0.2, 0.45);
+    g.add(hull, prow, seatA, seatB);
+    scene.add(g);
+    shoreBoats.push({ group: g, phase: b * 1.4 });
+  }
+
+  flowerInst.instanceMatrix.needsUpdate = true;
+  shellInst.instanceMatrix.needsUpdate = true;
+  grassInst.instanceMatrix.needsUpdate = true;
+  scene.add(flowerInst);
+  scene.add(shellInst);
+  scene.add(grassInst);
 
   return {
     boat,
+    roamAvatarRig,
+    loveCreatures: loveCreatureData.creatures,
+    npcs,
+    slalomBuoys,
+    diveBubbles,
+    swimRipples,
+    swimFoam,
+    heartBirds: { group: heartBirdsGroup, wings: heartBirdWings },
     gates,
     ambientLanterns,
     lanternLights,
@@ -3616,17 +4920,23 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
     waterfallBasePositions: waterfallData.basePositions,
     birds,
     swans,
-    leapingFish,
+    leapingFish: leapingFishData.fish,
     swimmingFish: swimmingFishData.fish,
+    baitFish,
     ducks: duckData.ducks,
     butterflies: butterflyData.butterflies,
     dragonflies: dragonflyData.dragonflies,
     turtles: turtleData.turtles,
     shootingStars,
+    fireworks,
+    interactiveObjects,
     godRays: godRayData.group,
     godRayMaterials: godRayData.materials,
     windmillSails: checkInData.windmillSails,
     checkInBeacons: checkInData.checkInBeacons,
+    swings,
+    collectibles,
+    shoreBoats,
     swayFoliage,
     dispose: () => {
       fireflyData.points.geometry.dispose();
@@ -3639,7 +4949,26 @@ export function buildLakeWorld(mats: WorldMaterials, scene: THREE.Scene): WorldH
       (boat.fishingRig.line.material as THREE.Material).dispose();
       boat.heartBurst.geometry.dispose();
       (boat.heartBurst.material as THREE.Material).dispose();
+      bubbleGeo.dispose();
+      bubbleMat.dispose();
+      swimRippleGeo.dispose();
+      foamGeo.dispose();
+      foamMat.dispose();
+      disposableGeos.forEach((g) => g.dispose());
+      disposableMats.forEach((m) => m.dispose());
+      hBirdMat.dispose();
+      hWingGeo.dispose();
+      boat.partnerOneRig.dispose();
+      boat.partnerTwoRig.dispose();
+      roamAvatarRig.dispose();
+      loveCreatureData.dispose();
+      fireworks.forEach((fw) => {
+        fw.points.geometry.dispose();
+        (fw.points.material as THREE.Material).dispose();
+      });
+      leapingFishData.dispose();
       swimmingFishData.dispose();
+      baitFish.dispose();
       duckData.dispose();
       butterflyData.dispose();
       dragonflyData.dispose();

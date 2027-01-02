@@ -59,16 +59,19 @@ function createReverbImpulse(ctx: AudioContext, duration = 3.2, decay = 2.6): Au
 export class LakeAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private underwaterFilter: BiquadFilterNode | null = null;
   private musicBus: GainNode | null = null;
   private reverbSend: ConvolverNode | null = null;
   private ambienceGain: GainNode | null = null;
   private padOscs: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
   private mood: TimeMoodId = 'sunset';
+  private regionPitch = 1.0;
   private chordIndex = 0;
   private musicTimer = 0;
   private muted = false;
   private musicEnabled = true;
   private initialized = false;
+  private lastFootstepAt = 0;
 
   public unlock(): void {
     if (this.initialized) {
@@ -84,7 +87,12 @@ export class LakeAudioEngine {
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : 0.56;
-      this.masterGain.connect(this.ctx.destination);
+      this.underwaterFilter = this.ctx.createBiquadFilter();
+      this.underwaterFilter.type = 'lowpass';
+      this.underwaterFilter.frequency.value = 18000;
+      this.underwaterFilter.Q.value = 0.7;
+      this.masterGain.connect(this.underwaterFilter);
+      this.underwaterFilter.connect(this.ctx.destination);
 
       // Lush stereo hall reverb for floating felt-piano, harp & chimes over water
       this.reverbSend = this.ctx.createConvolver();
@@ -270,21 +278,22 @@ export class LakeAudioEngine {
     const barSec = score.tempoMs / 1000;
     const now = this.ctx.currentTime + 0.05;
 
-    // 1. Lush warm string pad breathing underneath
-    this.swellStringPad(chord.pad, now, barSec);
+    const rp = this.regionPitch;
+    // 1. Lush warm string pad breathing underneath (region-shifted key color!)
+    this.swellStringPad(chord.pad.map((f) => f * rp), now, barSec);
 
     // 2. Tender felt-piano bass & rolling arpeggio
-    this.playPianoNote(chord.root, now, barSec * 1.1, 0.14);
+    this.playPianoNote(chord.root * rp, now, barSec * 1.1, 0.14);
     chord.arp.forEach((freq, idx) => {
       const delay = 0.25 + idx * (barSec / (chord.arp.length + 1.3)) + (Math.random() - 0.5) * 0.035;
-      this.playPianoNote(freq, now + delay, 2.8, 0.085 + (idx === chord.arp.length - 1 ? 0.02 : 0));
+      this.playPianoNote(freq * rp, now + delay, 2.8, 0.085 + (idx === chord.arp.length - 1 ? 0.02 : 0));
     });
 
     // 3. Delicate lyrical harp / music-box melody singing gently over the chords
-    const melodyPick = chord.melody[this.chordIndex % chord.melody.length];
+    const melodyPick = chord.melody[this.chordIndex % chord.melody.length] * rp;
     this.playHarpNote(melodyPick, now + barSec * 0.18, 0.072);
     if (this.chordIndex % 2 === 0) {
-      const secondNote = chord.melody[(this.chordIndex + 1) % chord.melody.length];
+      const secondNote = chord.melody[(this.chordIndex + 1) % chord.melody.length] * rp;
       this.playHarpNote(secondNote, now + barSec * 0.62, 0.056);
     }
 
@@ -507,6 +516,207 @@ export class LakeAudioEngine {
     });
   }
 
+  public playCookingSizzle(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const len = Math.floor(this.ctx.sampleRate * 0.9);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.sin((i / len) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env * (Math.random() > 0.72 ? 1.0 : 0.35);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2400, now);
+    hp.Q.value = 1.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.09, now + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.88);
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+
+    this.playChime(1, 1.4);
+    window.setTimeout(() => this.playChime(3, 1.8), 160);
+    window.setTimeout(() => this.playChime(4, 2.1), 320);
+  }
+
+  public playSleepLullaby(): void {
+    [0, 2, 4, 7, 5].forEach((n, idx) => {
+      window.setTimeout(() => this.playChime(n, 3.2), idx * 240);
+    });
+  }
+
+  public playMusicNotes(): void {
+    [0, 2, 4, 5, 7, 5, 4, 8].forEach((n, idx) => {
+      window.setTimeout(() => this.playChime(n, 1.9), idx * 135);
+    });
+  }
+
+  public playWishingBell(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const out = this.reverbSend || this.masterGain;
+    [528, 1056, 1584].forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.16 : 0.045, now + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0006, now + 3.4 - i * 0.6);
+      osc.connect(g);
+      g.connect(out);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 3.5);
+    });
+  }
+
+  public playFireworkBurst(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const len = Math.floor(this.ctx.sampleRate * 0.55);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.frequency.exponentialRampToValueAtTime(220, now + 0.52);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.54);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+
+    [4, 6, 8].forEach((n, i) => {
+      window.setTimeout(() => this.playChime(n, 1.5), 80 + i * 110);
+    });
+  }
+
+  public playPetalBreeze(): void {
+    [5, 7, 8, 6, 4].forEach((n, idx) => {
+      window.setTimeout(() => this.playChime(n, 2.1), idx * 110);
+    });
+  }
+
+  public playFishFeedSplash(): void {
+    this.playCastSplash();
+    window.setTimeout(() => this.playChime(3, 1.2), 180);
+    window.setTimeout(() => this.playChime(5, 1.4), 310);
+  }
+
+  public setUnderwater(active: boolean): void {
+    if (!this.ctx || !this.underwaterFilter) return;
+    const now = this.ctx.currentTime;
+    this.underwaterFilter.frequency.cancelScheduledValues(now);
+    this.underwaterFilter.frequency.setTargetAtTime(active ? 440 : 18000, now, 0.25);
+  }
+
+  public playFootstep(surface: 'wood' | 'sand' = 'wood'): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastFootstepAt < 340) return;
+    this.lastFootstepAt = nowMs;
+
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(surface === 'wood' ? 145 : 95, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.08);
+    g.gain.setValueAtTime(0.06, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  public playSwimStroke(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastFootstepAt < 520) return;
+    this.lastFootstepAt = nowMs;
+    this.playCastSplash();
+  }
+
+  public playDiveSplash(): void {
+    this.playCastSplash();
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [320, 480, 620].forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, now + idx * 0.07);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.45, now + idx * 0.07 + 0.12);
+      g.gain.setValueAtTime(0.04, now + idx * 0.07);
+      g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.07 + 0.14);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now + idx * 0.07);
+      osc.stop(now + idx * 0.07 + 0.15);
+    });
+  }
+
+  public playCreatureSound(reaction: 'love' | 'happy' | 'dislike'): void {
+    if (reaction === 'love') {
+      [5, 7, 8].forEach((n, i) => window.setTimeout(() => this.playChime(n, 1.5), i * 85));
+    } else if (reaction === 'happy') {
+      [3, 5].forEach((n, i) => window.setTimeout(() => this.playChime(n, 1.2), i * 95));
+    } else {
+      this.playChime(1, 0.8);
+    }
+  }
+
+  public setRegion(regionId: string): void {
+    const pitchMap: Record<string, number> = {
+      bridge: 1.0, // F / Dm warm center
+      sakura: 1.05946, // +1 semitone dreamy spring lift
+      shrine: 0.94387, // -1 semitone serene ancient temple
+      lighthouse: 1.12246, // +2 semitones open sea horizon
+      moon: 0.89089, // -2 semitones intimate night lullaby
+    };
+    this.regionPitch = pitchMap[regionId] ?? 1.0;
+    if (!this.ctx || !this.ambienceGain || this.muted) return;
+    const regionGainMap: Record<string, number> = {
+      bridge: 0.1,
+      sakura: 0.085,
+      shrine: 0.075,
+      lighthouse: 0.145,
+      moon: 0.12,
+    };
+    const nextGain = regionGainMap[regionId] ?? 0.1;
+    this.ambienceGain.gain.setTargetAtTime(nextGain, this.ctx.currentTime, 0.8);
+  }
+
+  public playWadeSplash(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastFootstepAt < 420) return;
+    this.lastFootstepAt = nowMs;
+    this.playOarSplash(0.45);
+  }
+
+  public playFestivalChime(): void {
+    [2, 4, 6, 8, 7].forEach((n, i) => window.setTimeout(() => this.playChime(n, 2.4), i * 115));
+  }
+
   public dispose(): void {
     window.clearTimeout(this.musicTimer);
     if (this.ctx) {
@@ -515,6 +725,7 @@ export class LakeAudioEngine {
     }
     this.padOscs = [];
     this.masterGain = null;
+    this.underwaterFilter = null;
     this.musicBus = null;
     this.reverbSend = null;
     this.ambienceGain = null;
